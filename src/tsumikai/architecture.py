@@ -17,7 +17,41 @@ CONFIDENCES = {"confirmed", "provisional"}
 
 
 def declared(model: dict, key: str) -> list:
-    return [x for x in (model or {}).get(key) or [] if isinstance(x, dict) and x.get("id") is not None]
+    if not isinstance(model, dict):
+        return []
+    value = model.get(key)
+    if not isinstance(value, list):
+        return []
+    return [x for x in value if isinstance(x, dict) and x.get("id") is not None]
+
+
+def _ids(value) -> list:
+    """Declared id list, or [] when the value is wrongly shaped (never raise on bad input)."""
+    return list(value) if isinstance(value, list) else []
+
+
+def shape_problem(model) -> str | None:
+    """Why a model cannot be read as an architecture graph, or None when it can.
+
+    Used for the head revision's model, which is a proposal: a wrongly shaped one is
+    reported and ignored (the reviewed model still applies) rather than crashing the run.
+    """
+    if not isinstance(model, dict):
+        return "is not a mapping"
+    nested = {"components": ("paths",), "flows": ("data",), "trust_boundaries": ("components",)}
+    for key, list_fields in nested.items():
+        if key not in model or model.get(key) is None:
+            continue
+        value = model[key]
+        if not isinstance(value, list):
+            return f"has a wrongly shaped `{key}` (expected a list of declarations)"
+        for entry in value:
+            if not isinstance(entry, dict):
+                return f"has a wrongly shaped `{key}` (expected a list of declarations)"
+            for field in list_fields:
+                if field in entry and entry[field] is not None and not isinstance(entry[field], list):
+                    return f"has a wrongly shaped `{key}[].{field}` (expected a list)"
+    return None
 
 
 def normal(value) -> str:
@@ -52,7 +86,7 @@ class Graph:
         """Components whose declared path globs match any of the changed repository paths."""
         hits = set()
         for cid, component in self.components.items():
-            globs = [str(g) for g in component.get("paths") or []]
+            globs = [str(g) for g in _ids(component.get("paths"))]
             if any(fnmatch(p, g) for g in globs for p in paths):
                 hits.add(cid)
         return hits
@@ -117,7 +151,7 @@ class Graph:
         source, dest = str(flow.get("source") or ""), str(flow.get("destination") or "")
         out = []
         for bid, boundary in sorted(self.boundaries.items()):
-            inside = {str(c) for c in boundary.get("components") or []}
+            inside = {str(c) for c in _ids(boundary.get("components"))}
             if (source in inside) != (dest in inside):
                 out.append(bid)
         return out
@@ -125,9 +159,11 @@ class Graph:
 
 def invariant_ids(model: dict, inv: dict, graph: Graph | None = None) -> tuple:
     """Components and flows an invariant spans, from its declared flows/components."""
+    if not isinstance(inv, dict):
+        return [], []
     graph = graph or Graph(model)
-    comps = {str(c) for c in inv.get("components") or []}
-    flows = sorted({str(f) for f in inv.get("flows") or []})
+    comps = {str(c) for c in _ids(inv.get("components"))}
+    flows = sorted({str(f) for f in _ids(inv.get("flows"))})
     for fid in flows:
         flow = graph.flows.get(fid)
         if flow:
@@ -177,12 +213,12 @@ def analyse_change(base: Graph, head: Graph, changed_paths, source_paths=None) -
             for graph in (base, head):
                 boundary = graph.boundaries.get(bid)
                 if boundary:
-                    matched.update({str(c) for c in boundary.get("components") or []})
+                    matched.update({str(c) for c in _ids(boundary.get("components"))})
     for row in changes["boundaries_changed"]:
         for graph in (base, head):
             boundary = graph.boundaries.get(row["id"])
             if boundary:
-                matched.update({str(c) for c in boundary.get("components") or []})
+                matched.update({str(c) for c in _ids(boundary.get("components"))})
     for label in ("components_added", "components_removed"):
         matched.update(changes[label])
     matched.update(row["id"] for row in changes["components_changed"])
@@ -216,7 +252,7 @@ def analyse_change(base: Graph, head: Graph, changed_paths, source_paths=None) -
             boundary = graph.boundaries.get(bid)
             if not boundary:
                 continue
-            members = {str(c) for c in boundary.get("components") or []}
+            members = {str(c) for c in _ids(boundary.get("components"))}
             crossed = any(bid in graph.crossing(fid) for fid in flows_affected)
             if members & affected or crossed:
                 boundaries.add(bid)

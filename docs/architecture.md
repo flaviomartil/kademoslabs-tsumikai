@@ -59,10 +59,10 @@ trust_boundaries:
 | Identities | Component, flow and boundary ids must be non-empty and unique. Other keys are rejected as misspellings. |
 | References | A flow's `source` and `destination`, a boundary's `components`, and an invariant's `flows` or `components` must name declared ids. Anything else is an input error with the offending id in the message, and `check` gives no verdict. |
 | Provenance | `declared` and `observed` relationships may be confirmed. An `inferred` flow is always provisional and is reported as an unresolved architectural assumption. |
-| Trust boundary | A flow crosses a boundary when exactly one endpoint is a member. A change to membership, or a removed or moved boundary, is reported for review. |
+| Trust boundary | A flow crosses a boundary when exactly one endpoint is a member. An added, removed or changed boundary is reported for review. |
 | Direct impact | A component is directly affected when a changed file matches one of its path globs, when its declaration changed, or when it is an endpoint of a changed flow or a member of a changed boundary. |
 | Indirect impact | Tsumikai walks upstream (who reaches it) and downstream (what it reaches) through flows, recording the shortest path of flow ids. A visited set means cycles terminate and are reported once. |
-| Removed relationships | Removed flows and changed flow endpoints are listed and held for review; their endpoints remain in scope for this change. |
+| Added or removed relationships | Added and removed flows and changed flow endpoints are listed and held for review; their endpoints remain in scope for this change. A designated reviewer clears these items (`--reviewed-by`, as with coverage gaps). |
 | Coverage | Changed source files that match no component are listed under incomplete architectural coverage. Components without `paths`, such as queues, still take part in flows. |
 
 ## Complete example
@@ -132,8 +132,9 @@ listed and held for review, and both of its endpoints stay in scope.
 and indirect components, affected flows and boundaries, invariants, controls requiring reassessment,
 unresolved assumptions, cycles and unmapped files. Console output carries a one-line summary. The
 machine-readable decision has `architecture` at the top level and `impact.architecture` when a base
-was supplied. `tsumikai impact --format json` prints the same impact object. Removed flows, changed
-flows and changed trust boundaries appear in `gate_items` as review items with `ARCH-` rule ids.
+was supplied. `tsumikai impact --format json` prints the same impact object, and `tsumikai architecture`
+prints the architecture summary. Added, removed and changed flows and trust boundaries appear in
+`gate_items` as review items with `ARCH-` rule ids; a designated reviewer clears them (`--reviewed-by`).
 
 Run `tsumikai validate` after editing these keys: it reports unknown fields, duplicate ids, unknown
 component types (a warning), invalid references and contradictions between provenance and confidence.

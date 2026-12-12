@@ -83,6 +83,9 @@ def check(cfg: Config) -> tuple[list, list]:
         elif to_date(a["review_by"]) < cfg.today:
             warn.append((M, f, f"due for review on {a['review_by']}: it no longer counts as evidence"))
     # ---- owner-declared architecture
+    for key in ("components", "flows", "trust_boundaries"):
+        if m.get(key) is not None and not isinstance(m.get(key), list):
+            err.append((M, key, "must be a list of declarations"))
     components: dict = {}
     for i, c in enumerate(architecture.declared(m, "components")):
         f = f"components[{i}]"

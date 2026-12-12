@@ -17,6 +17,7 @@ Commands, exit codes, configuration, threat rules and the JSON output.
 |---|---|
 | [`tsumikai check`](#tsumikai-check) | Threat-model a change, or the whole repository, and decide. |
 | `tsumikai impact [--format json]` | What a change affects: routes added, edited and removed, routes reached through changed functions (with the function names), invariants whose flow changed, and how many of the applicable controls are proven, observed or outstanding. Needs a base. |
+| `tsumikai architecture [--format json]` | The cross-component architecture a change touches: directly and indirectly affected components, flows, trust boundaries, invariants, unresolved assumptions and cycles. |
 | `tsumikai doctor [--repo DIR]` | Readiness check: git history, comparison target, `.tsumikai/` validity, what can and cannot be analysed, which required control tests are bound. Exits 1 if it finds a problem. Never gates. |
 | `tsumikai explain <TSM-ID>` | One threat: why it was raised, the evidence considered, the bound tests, and what clears it. A unique prefix of the ID is enough. |
 | `tsumikai coverage` | Files analysed and not analysed, each element's controls with their status, categories ruled out and why, and every bound test. |
@@ -53,7 +54,7 @@ or detected, `explain` and `coverage` review the whole repository.
 | `--base-tf-plan FILE` | The same for the base revision, to compare plan with plan. |
 | `--findings FILE` | SARIF from an external scanner. Repeatable. |
 | `--hypotheses FILE` | JSON list of proposed scenarios. |
-| `--reviewed-by ID` | A designated reviewer approved this change, as attested by the pipeline. Clears coverage gaps and hypotheses only. |
+| `--reviewed-by ID` | A designated reviewer approved this change, as attested by the pipeline. Clears coverage gaps, hypotheses and architecture review items only. |
 | `--inputs-approved-by ID` | A code owner approved this revision's `.tsumikai/` edits, as verified by the pipeline. Used only with policy `inputs_from: head-if-codeowners`. |
 
 **Output**

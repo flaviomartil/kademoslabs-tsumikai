@@ -582,8 +582,9 @@ def run(head, base, cfg: Config, *, head_sha: str = "", junit_paths: list | None
                      f"{a_.get('review_by')} and no longer counts as evidence. {a_.get('confirmed_by') or 'Its owner'} "
                      f"must re-confirm it and move the date in {DIR}/model.yaml.")
     if reviewed_by:
-        notes.append(f"Reviewer attestation supplied by the pipeline: {reviewed_by}. It clears coverage gaps "
-                     "and hypotheses only; it never substitutes for test evidence or an exception.")
+        notes.append(f"Reviewer attestation supplied by the pipeline: {reviewed_by}. It clears coverage gaps, "
+                     "hypotheses and architecture review items only; it never substitutes for test evidence "
+                     "or an exception.")
 
     # ---- Q1: what are we working on? the model diff -----------------------
     diff = {}
@@ -726,7 +727,12 @@ def run(head, base, cfg: Config, *, head_sha: str = "", junit_paths: list | None
             try:
                 parsed = yaml.safe_load(text) or {}
                 if isinstance(parsed, dict):
-                    head_model = parsed
+                    problem = architecture.shape_problem(parsed)
+                    if problem:
+                        notes.append(f"The {mp} in this revision {problem}, so the architecture in it was not "
+                                     "used; the reviewed model still applies.")
+                    else:
+                        head_model = parsed
                 else:
                     notes.append(f"The {mp} in this revision is not a mapping, so its architecture was not "
                                  "used; the reviewed model still applies.")
@@ -736,17 +742,21 @@ def run(head, base, cfg: Config, *, head_sha: str = "", junit_paths: list | None
     base_graph, head_graph = architecture.Graph(cfg.model), architecture.Graph(head_model)
     if any((base_graph.components, head_graph.components, base_graph.flows, head_graph.flows,
             base_graph.boundaries, head_graph.boundaries)):
-        arch_out = architecture.analyse_change(base_graph, head_graph, changed,
-                                               [p for p in changed if kind_of(p)])
+        # On a --full review there is no change to attribute components to: every file is
+        # "changed", so listing every component as directly modified would be noise.
+        arch_changed = changed if base is not None else []
+        arch_out = architecture.analyse_change(base_graph, head_graph, arch_changed,
+                                               [p for p in arch_changed if kind_of(p)])
         inv_ids = {eid[10:] for eid in diff if eid.startswith("invariant:")}
-        for inv in cfg.model.get("invariants") or []:
+        for inv in architecture._ids(cfg.model.get("invariants")):
             comps, flows = architecture.invariant_ids(cfg.model, inv, base_graph)
             if set(comps) & set(arch_out["direct_components"]) or set(flows) & set(arch_out["flows_affected"]):
-                inv_ids.add(str(inv["id"]))
+                inv_ids.add(str(inv.get("id")))
         arch_out["invariants"] = sorted(inv_ids)
         reassess = []
         for iid in inv_ids:
-            inv = next((i for i in cfg.model.get("invariants") or [] if str(i.get("id")) == iid), {})
+            inv = next((i for i in architecture._ids(cfg.model.get("invariants"))
+                        if isinstance(i, dict) and str(i.get("id")) == iid), {})
             try:
                 controls = sorted({c for c in compose.leaves(compose.parse(inv.get("required_controls")))})
             except ValueError:
@@ -769,31 +779,50 @@ def run(head, base, cfg: Config, *, head_sha: str = "", junit_paths: list | None
         for cycle in arch_out["cycles"]:
             notes.append(f"Dependency cycle: {' -> '.join(cycle)}. Traversal stops at components already "
                          "visited; the cycle is reported once, not expanded forever.")
+        def arch_item(rule, element, title, reason, clears):
+            # Like coverage gaps, an ARCH- review item is cleared by a designated reviewer
+            # attested via --reviewed-by (the base revision only changes by merging this PR).
+            if not reviewed_by:
+                gate_items.append({"level": "review", "fingerprint": "", "control": "", "rule": rule,
+                                   "element": element, "title": title, "reason": reason, "clears": clears})
+
+        for fid in arch_out["flows_added"]:
+            flow = head_graph.flows.get(fid) or {}
+            arch_item("ARCH-FLOW-ADDED", f"flow:{fid}",
+                      f"Data flow `{fid}` was added: {flow.get('source')} -> {flow.get('destination')}",
+                      "Adding a declared data flow creates a new route by which data moves between "
+                      "components; confirm the new hand-off and what it carries.",
+                      f"A designated reviewer looks at the new flow `{fid}` in {mp} and the pipeline passes "
+                      "--reviewed-by; or remove the flow and re-run.")
         for fid in arch_out["flows_removed"]:
             flow = base_graph.flows.get(fid) or {}
-            gate_items.append({"level": "review", "fingerprint": "", "control": "", "rule": "ARCH-FLOW-REMOVED",
-                               "element": f"flow:{fid}",
-                               "title": f"Data flow `{fid}` was removed: {flow.get('source')} -> {flow.get('destination')}",
-                               "reason": "Removing a declared data flow removes a route by which data moved "
-                                         "between components; confirm it no longer exists or is replaced.",
-                               "clears": f"Have an owner confirm the removal of `{fid}` in {mp} on the base branch, "
-                                         "or restore the flow and re-run."})
+            arch_item("ARCH-FLOW-REMOVED", f"flow:{fid}",
+                      f"Data flow `{fid}` was removed: {flow.get('source')} -> {flow.get('destination')}",
+                      "Removing a declared data flow removes a route by which data moved "
+                      "between components; confirm it no longer exists or is replaced.",
+                      f"A designated reviewer confirms the removal of `{fid}` and the pipeline passes "
+                      "--reviewed-by; or restore the flow and re-run.")
         for row in arch_out["flows_changed"]:
-            gate_items.append({"level": "review", "fingerprint": "", "control": "", "rule": "ARCH-FLOW-CHANGED",
-                               "element": f"flow:{row['id']}",
-                               "title": f"Data flow `{row['id']}` changed: {', '.join(row['changes'][:4])}",
-                               "reason": "Changing a flow's endpoints, data or provenance changes which "
-                                         "components and trust boundaries are in scope for this revision.",
-                               "clears": f"Have an owner review the new definition of `{row['id']}` in {mp} and "
-                                         "merge it to the base branch."})
+            arch_item("ARCH-FLOW-CHANGED", f"flow:{row['id']}",
+                      f"Data flow `{row['id']}` changed: {', '.join(row['changes'][:4])}",
+                      "Changing a flow's endpoints, data or provenance changes which "
+                      "components and trust boundaries are in scope for this revision.",
+                      f"A designated reviewer looks at the new definition of `{row['id']}` in {mp} and the "
+                      "pipeline passes --reviewed-by; or restore the previous definition and re-run.")
+        for bid in arch_out["boundaries_added"]:
+            arch_item("ARCH-BOUNDARY-ADDED", f"trust-boundary:{bid}",
+                      f"Trust boundary `{bid}` was added",
+                      "A new trust boundary changes which components share trust and which flows cross it; "
+                      "confirm its membership and the hand-offs across it.",
+                      f"A designated reviewer looks at the new trust boundary `{bid}` in {mp} and the pipeline "
+                      "passes --reviewed-by; or remove the boundary and re-run.")
         for bid in arch_out["boundaries_removed"] + [r["id"] for r in arch_out["boundaries_changed"]]:
-            gate_items.append({"level": "review", "fingerprint": "", "control": "", "rule": "ARCH-BOUNDARY-CHANGED",
-                               "element": f"trust-boundary:{bid}",
-                               "title": f"Trust boundary `{bid}` changed",
-                               "reason": "Moving a component across a trust boundary changes which flows cross it "
-                                         "and which controls apply to the hand-off.",
-                               "clears": f"Have an owner review the new membership of `{bid}` in {mp} and merge "
-                                         "it to the base branch."})
+            arch_item("ARCH-BOUNDARY-CHANGED", f"trust-boundary:{bid}",
+                      f"Trust boundary `{bid}` changed",
+                      "Moving a component across a trust boundary changes which flows cross it "
+                      "and which controls apply to the hand-off.",
+                      f"A designated reviewer looks at the membership of `{bid}` in {mp} and the pipeline "
+                      "passes --reviewed-by; or restore the previous membership and re-run.")
         for label, kind, word in (("components_added", "component", "added"),
                                   ("components_removed", "component", "removed"),
                                   ("flows_added", "flow", "added"), ("flows_removed", "flow", "removed"),
@@ -812,7 +841,7 @@ def run(head, base, cfg: Config, *, head_sha: str = "", junit_paths: list | None
         for fid in arch_out["flows_affected"]:
             flow = head_graph.flows.get(fid) or base_graph.flows.get(fid) or {}
             crossed = arch_out["boundaries_crossed"].get(fid) or []
-            data = ", ".join(str(d) for d in flow.get("data") or []) or "unspecified data"
+            data = ", ".join(str(d) for d in architecture._ids(flow.get("data"))) or "unspecified data"
             rows = [
                 {"category": "Information disclosure", "rule": "ARCH-DATA-IN-TRANSIT", "applicable": True,
                  "reason": f"flow carries {data} from {flow.get('source')} to {flow.get('destination')}"

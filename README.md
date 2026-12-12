@@ -193,6 +193,7 @@ Recipes for each CI system, the deployment gate and scheduled reviews:
 |---|---|
 | `tsumikai check` | Threat-model a change, or the whole repository with `--full`, and decide. |
 | `tsumikai impact` | What a change affects: routes edited, routes reached through changed code, invariants, and the state of each control's evidence. |
+| `tsumikai architecture` | The cross-component architecture a change touches: components, flows, trust boundaries and cycles. |
 | `tsumikai explain TSM-…` | One threat: why it was raised, the evidence considered, and what clears it. |
 | `tsumikai coverage` | What was analysed and how well, each control's evidence status, and what could not be seen. |
 | `tsumikai doctor` | Check a repository is ready, and list the frameworks and files tsumikai cannot analyse in it. |

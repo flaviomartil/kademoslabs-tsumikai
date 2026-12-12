@@ -1317,6 +1317,10 @@ def test_architecture_removed_data_flow_is_listed_and_reviewed(pr):
     assert {"export-queue", "export-worker"} <= set(a["direct_components"])
     g = item(r, "Data flow `export-processing` was removed")
     assert r["verdict"] == "amber" and g["level"] == "review" and g["rule"] == "ARCH-FLOW-REMOVED"
+    assert "--reviewed-by" in g["clears"] and "base branch" not in g["clears"]
+    reviewed = check(base, head, reviewed_by="@acme/appsec")
+    assert reviewed["verdict"] == "green"
+    assert not [x for x in reviewed["gate_items"] if x.get("rule", "").startswith("ARCH-")]
     assert any(e["id"] == "flow:export-processing" and e["change"] == "removed"
                for e in r["model_diff"])
     assert "Removed data flows" in report.architecture(r)
@@ -1334,6 +1338,62 @@ def test_architecture_changed_trust_boundary_is_listed_and_reviewed(pr):
     g = item(r, "Trust boundary `platform-data` changed")
     assert r["verdict"] == "amber" and g["rule"] == "ARCH-BOUNDARY-CHANGED"
     assert "Trust boundary `platform-data` changed" in report.markdown(r)
+
+
+def test_architecture_added_flow_to_external_component_is_reviewed(pr):
+    base, head = with_arch(pr)
+    m = head / ".tsumikai/model.yaml"
+    text = m.read_text().replace(
+        "flows:\n",
+        "  - {id: partner, type: external}\nflows:\n"
+        "  - {id: partner-egress, source: exports-api, destination: partner, data: [export_identifier]}\n", 1)
+    assert text != m.read_text()
+    m.write_text(text)
+    r = check(base, head)
+    a = arch(r)
+    assert a["flows_added"] == ["partner-egress"]
+    g = item(r, "Data flow `partner-egress` was added")
+    assert r["verdict"] == "amber" and g["level"] == "review" and g["rule"] == "ARCH-FLOW-ADDED"
+    assert "--reviewed-by" in g["clears"]
+    reviewed = check(base, head, reviewed_by="@acme/appsec")
+    assert reviewed["verdict"] == "green"
+    assert not [x for x in reviewed["gate_items"] if x.get("rule", "").startswith("ARCH-")]
+
+
+def test_architecture_added_trust_boundary_is_reviewed(pr):
+    base, head = with_arch(pr)
+    m = head / ".tsumikai/model.yaml"
+    m.write_text(m.read_text() + "  - {id: partner-zone, name: Partner zone, components: [export-storage]}\n")
+    r = check(base, head)
+    a = arch(r)
+    assert a["boundaries_added"] == ["partner-zone"]
+    g = item(r, "Trust boundary `partner-zone` was added")
+    assert r["verdict"] == "amber" and g["level"] == "review" and g["rule"] == "ARCH-BOUNDARY-ADDED"
+    assert "--reviewed-by" in g["clears"]
+    reviewed = check(base, head, reviewed_by="@acme/appsec")
+    assert reviewed["verdict"] == "green"
+    assert not [x for x in reviewed["gate_items"] if x.get("rule", "").startswith("ARCH-")]
+
+
+@pytest.mark.parametrize("key", ["components", "flows", "trust_boundaries"])
+def test_architecture_wrongly_shaped_head_model_falls_back_to_reviewed_model(pr, key):
+    base, head = with_arch(pr)
+    m = head / ".tsumikai/model.yaml"
+    m.write_text(m.read_text() + f"\n{key}: 5\n")   # last duplicate key wins in YAML
+    r = check(base, head)
+    assert r["verdict"] == "green"
+    assert arch(r)["components_declared"] == 6       # the reviewed (base) model still applies
+    assert any("wrongly shaped" in n and "reviewed model still applies" in n for n in r["notes"])
+
+
+def test_architecture_cli_command_and_full_review_has_no_direct_components(pr, capsys):
+    base, head = with_arch(pr)
+    append(head / "app/worker.py", "\ndef run_once():\n    return 1\n")
+    assert main(["architecture", "--repo", str(head), "--base-dir", str(base), "--junit", str(JUNIT)]) == 0
+    assert "Directly modified components" in capsys.readouterr().out
+    t = DirTree(str(head))
+    r = engine.run(t, None, engine.load_config(t, None, TODAY, None), junit_paths=[str(JUNIT)])
+    assert arch(r)["direct_components"] == []        # --full: nothing was "changed" by this review
 
 
 def test_architecture_unrelated_component_change_has_no_architecture_impact(pr):
