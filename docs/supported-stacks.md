@@ -120,9 +120,13 @@ Two details of how a contract is read:
 - **A guard registered on a route that is served elsewhere is tracked.** `app.put('/api/items/:id', isAuthorized())`
   names no handler: it guards a route that something else serves, often one generated at run time. When
   every argument is one of the model's control markers and a change removes the line, the result is amber
-  ("Control removed from PUT /api/items/{id}"), not a route removal. A path guard registered with
-  `app.use('/prefix', guard)` is only tracked through the routes it covers in the same file, so removing
-  one that covers only generated routes is not seen.
+  ("Control removed from PUT /api/items/{id}"), not a route removal.
+- **A path guard is tracked on its own.** `app.use('/api/items', isAuthorized())` applies to every request
+  under the path, including routes registered in another file or generated at run time. When a change
+  removes a guard that is one of the model's control markers, the result is amber ("Control removed from
+  /api/items") unless the guard still applies through the same or a parent path, a route under the path
+  was removed with it, or a route under the path is already held by the same decision. Both rules need
+  the control markers to be named in the model; with none, a guard cannot be told from other middleware.
 - **A mount that serves content is listed as an endpoint.** `app.use('/ftp', serveIndex(…))` is reported
   as `ANY /ftp`, with the guards registered before it. A static mount with no path prefix is not listed.
   An OpenAPI document that lists them narrows that, as far as the document is complete.

@@ -149,7 +149,8 @@ def _route(method, path, handler, line, fw, decorators, depends, calls, src) -> 
 INLINE_FN = r"(async\s+)?(function\b|\(?[\w$,\s{}:.]*\)?\s*=>)"
 
 
-def _express(path: str, text: str) -> list:
+def _receivers(text: str) -> set:
+    """Names that hold an Express-style application or router in this file."""
     recv = set(re.findall(
         r"\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:await\s+)?(?:express\s*\(|express\.Router\s*\(|Router\s*\(|"
         r"new\s+(?:Router|Hono|Koa|KoaRouter)\s*\(|[Ff]astify\s*\(|require\(['\"]fastify['\"]\)\s*\()", text))
@@ -157,7 +158,11 @@ def _express(path: str, text: str) -> list:
         recv |= {"app", "router", "fastify", "server"}
     # A routes module is often handed its router as an argument and never names the framework.
     # `app` and `router` registering a path with a handler are accepted by name.
-    recv |= set(re.findall(rf"\b(app|router)\.(?:{VERBS}|all|use|route)\(\s*['\"`]/", text))
+    return recv | set(re.findall(rf"\b(app|router)\.(?:{VERBS}|all|use|route)\(\s*['\"`]/", text))
+
+
+def _express(path: str, text: str) -> list:
+    recv = _receivers(text)
     if not recv:
         return []
     uses, mounts = [], {}  # (receiver, names, position, path prefix) ; child -> (parent, prefix, position)
@@ -220,6 +225,23 @@ def _express(path: str, text: str) -> list:
             # elsewhere is for the engine to judge against the model's control markers.
             route["registers_only"] = [sorted(_names(a) | _calls(a)) for a in args]
         out.append(route)
+    return out
+
+
+def _express_path_guards(text: str) -> list:
+    """`app.use('/prefix', guard)`: what is applied to every request under a path. The routes it covers
+    may be registered in another file or generated at run time, so the engine tracks these on their own."""
+    recv, out = _receivers(text), []
+    for m in re.finditer(r"\b([\w$]+)\.use\(", text):
+        if m.group(1) not in recv:
+            continue
+        args = _split_args(text[m.end():_match(text, m.end() - 1, "(", ")")])
+        if len(args) < 2 or not re.fullmatch(r"(['\"`])/[^'\"`$]*\1", args[0]):
+            continue
+        for a in args[1:]:
+            if a not in recv and not SERVES.match(a) and not re.match(INLINE_FN, a):
+                out.append({"path": _norm(args[0][1:-1]), "names": sorted(_names(a) | _calls(a)),
+                            "line": _line(text, m.start())})
     return out
 
 
@@ -461,8 +483,9 @@ def extract(path: str, text: str) -> dict:
     routes = []
     for fn in EXTRACTORS.get(ext, []):
         routes += fn(path, text)
-    unresolved = _express_unresolved(text) if ext in (".js", ".mjs", ".cjs", ".ts") else []
-    return {"routes": routes, "unresolved": unresolved}
+    js = ext in (".js", ".mjs", ".cjs", ".ts")
+    return {"routes": routes, "unresolved": _express_unresolved(text) if js else [],
+            "path_guards": _express_path_guards(text) if js else []}
 
 
 # ------------------------------------------------------------------ OpenAPI

@@ -531,7 +531,7 @@ def test_route_registrations_that_cannot_be_modelled_are_reported_not_skipped(pr
                               "for (const page of pages) { router.get(`/${page}`, (req, res) => res.render(page)) }\n")
     assert dynamic["routes"] == [] and dynamic["unresolved"] == ["Express route paths built at run time"]
     client = extract("client.js", "const users = await axios.get('/api/users', config)\nhttp.post('/x', body)\n")
-    assert client == {"routes": [], "unresolved": []}             # an HTTP client call is not a route
+    assert client == {"routes": [], "unresolved": [], "path_guards": []}             # an HTTP client call is not a route
     base, head = pr
     (head / "web").mkdir()
     (head / "web/api.js").write_text("module.exports = (api) => {\n  api.get('/users', (req, res) => res.json([]))\n}\n")
@@ -580,6 +580,46 @@ def test_removing_a_guard_only_registration_is_a_control_removed_not_a_route_rem
     assert without("/api/reports")["verdict"] == "green"
     # one call that is not a control marker may be the handler, so its removal is a route removal too
     assert without("/api/status")["verdict"] == "green"
+
+
+def test_removing_a_path_guard_that_changes_no_route_in_its_file_is_a_control_removed(pr):
+    # /api/items is generated at run time and /admin is a router from another file: neither is a route here.
+    src = ("const express = require('express'); const app = express();\n"
+           "app.use('/api/items/:id', security.require_role())\n"
+           "app.use('/admin', security.require_role(), adminRouter)\n"
+           "app.use('/reports', security.require_role())\n"
+           "app.get('/reports/daily', reports.daily())\n"
+           "app.use('/assets', compression())\n"
+           "app.use('/orders', security.require_role())\n"
+           "app.post('/orders', security.require_role(), orders.create())\n"
+           "app.get('/orders', security.get_current_user(), orders.list())\n")
+    base, head = pr
+    for d in (base, head):
+        (d / "web").mkdir()
+    (base / "web/server.ts").write_text(src)
+
+    def change(old, new=""):
+        assert old in src
+        (head / "web/server.ts").write_text(src.replace(old, new))
+        out = check(base, head)
+        return out["verdict"], [g["title"] for g in out["gate_items"] if g["title"].startswith("Control removed")]
+
+    assert change("app.use('/api/items/:id', security.require_role())\n") == \
+        ("amber", ["Control removed from /api/items/{id}"])
+    assert change("security.require_role(), adminRouter", "adminRouter") == ("amber", ["Control removed from /admin"])
+    assert check(base, head, reviewed_by="@appsec")["verdict"] == "green"
+    # widened to a parent path, the guard still applies
+    assert change("app.use('/api/items/:id', security", "app.use('/api/items', security") == ("green", [])
+    # a route in the same file carries the guard, so its removal is judged on that route, once
+    verdict, removed = change("app.use('/reports', security.require_role())\n")
+    assert verdict == "amber" and removed == []
+    # the routes under it keep a guard of their own, so none is held; the path guard covered every other method too
+    assert change("app.use('/orders', security.require_role())\n") == ("amber", ["Control removed from /orders"])
+    # the guard and the only route under it removed together: the route is gone
+    assert change("app.use('/reports', security.require_role())\napp.get('/reports/daily', reports.daily())\n") \
+        == ("green", [])
+    # middleware that is not a control marker is not a control
+    assert change("app.use('/assets', compression())\n") == ("green", [])
 
 
 def test_openapi_server_base_path_is_part_of_every_operation():

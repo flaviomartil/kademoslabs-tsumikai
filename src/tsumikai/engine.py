@@ -71,6 +71,7 @@ class Analysis:
     bindings: list = field(default_factory=list)
     notes: list = field(default_factory=list)
     unsupported: dict = field(default_factory=dict)   # path -> frameworks used whose routing is not extracted
+    path_guards: dict = field(default_factory=dict)   # path -> guards applied to a URL prefix (Express use)
     contract: dict = field(default_factory=dict)      # OpenAPI vs code: correlated / undocumented / unimplemented
 
 
@@ -204,6 +205,8 @@ def analyse(tree, cfg: Config, junit: Junit | None, assume_tests_pass: bool, pla
             continue
         if kind in ("py", "lex") and not test and data["unsupported"]:
             a.unsupported[path] = data["unsupported"]
+        if kind == "lex" and not test and data.get("path_guards"):
+            a.path_guards[path] = data["path_guards"]
         if kind == "py":
             a.bindings += data["bindings"] + cache[(path, bid, "bind")]
             if test:
@@ -728,24 +731,46 @@ def run(head, base, cfg: Config, *, head_sha: str = "", junit_paths: list | None
             gate_items.append({"level": "review", "fingerprint": "", "title": f"Coverage gap: {g['where']}",
                                "reason": g["reason"], "clears": g["clears"]})
 
-    # A registration that carried only control markers (`app.put('/x', isAuthorized())`) guards a route
-    # served elsewhere, for example one a library generates at run time. Deleting it removes the check
-    # and leaves the route, so it is not judged as a route removal.
+    # A control can be removed without any modelled route changing, when the route it protects is served
+    # elsewhere: generated at run time by a library, or registered in another file.
+    #  - `app.put('/x', isAuthorized())` names no handler. Deleting it is not a route removal.
+    #  - `app.use('/x', isAuthorized())` deleted while no route under /x is removed or held with it.
     markers = sorted({m for c in (cfg.model.get("conventions") or {}).values() for m in (c or {}).get("markers") or []})
+    lost = []                                           # (where it applied, file, controls, why the route remains)
     for eid in removed:
         el = B.elements[eid]
         args = el.props.get("registers_only") or []
         hits = [rules._marker_hit(set(a), markers) for a in args]
-        if not args or not all(hits):
-            continue
-        lost = ", ".join(sorted(set(hits)))
+        if args and all(hits):
+            lost.append((el.name, el.file, sorted(set(hits)), "The registration named no handler, so the route "
+                         "is served elsewhere and stays reachable without the check"))
+    if B is not None:
+        kept = [(g["path"], rules._marker_hit(set(g["names"]), markers))
+                for gs in H.path_guards.values() for g in gs]
+        for f, gs in sorted(B.path_guards.items()):
+            # Skip a guard whose loss is already accounted for: a route under it was removed with it, or
+            # is held by this decision in its own right.
+            held = {g.get("element") for g in gate_items}
+            judged = [el.props["path"] for eid, el in B.elements.items() if el.kind == "route" and el.file == f
+                      and (eid in removed or (eid in diff and eid in held))]
+            for g in gs:
+                hit = rules._marker_hit(set(g["names"]), markers)
+                if not hit or any(p.startswith(g["path"]) for p in judged):
+                    continue
+                if any(h == hit and g["path"].startswith(p) for p, h in kept):
+                    continue                            # still applied to this path, here or after a move
+                if not any(x[0] == g["path"] and x[1] == f and hit in x[2] for x in lost):
+                    lost.append((g["path"], f, [hit], "No route under that path is held by this decision, "
+                                 "so whatever else it protected there (other methods, routes served elsewhere) "
+                                 "may now be reachable without the check"))
+    for where, f, controls, why in lost:
+        names = ", ".join(controls)
         if reviewed_by:
-            notes.append(f"{el.file} no longer registers {lost} on {el.name}; reviewed by {reviewed_by}.")
+            notes.append(f"{f} no longer applies {names} to {where}; reviewed by {reviewed_by}.")
             continue
         gate_items.append({
-            "level": "review", "fingerprint": "", "title": f"Control removed from {el.name}",
-            "reason": f"{el.file} no longer registers {lost} on this route. The registration named no handler, "
-                      "so the route is served elsewhere and stays reachable without the check",
+            "level": "review", "fingerprint": "", "title": f"Control removed from {where}",
+            "reason": f"{f} no longer applies {names} to {where}. {why}",
             "clears": "Restore the registration; or a designated reviewer confirms the route is gone or "
                       "protected another way and the pipeline passes --reviewed-by."})
 
