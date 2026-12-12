@@ -90,6 +90,10 @@ Summary of the distinction the fixture exists to demonstrate:
 
 ## Current tsumikai extraction results
 
+The routes and middleware tsumikai extracts from this fixture are pinned by
+`tests/test_gate.py::test_laravel_example_records_current_extraction_limits`; update that test and the
+output below together when the extractor changes.
+
 tsumikai reads tracked/staged files only. The files in this fixture were staged with
 `git add examples/laravel-api` (not committed) before these commands were run.
 
