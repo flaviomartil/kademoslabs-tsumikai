@@ -146,6 +146,9 @@ def _route(method, path, handler, line, fw, decorators, depends, calls, src) -> 
 
 # ------------------------------------------------------------------ JS / TS
 
+INLINE_FN = r"(async\s+)?(function\b|\(?[\w$,\s{}:.]*\)?\s*=>)"
+
+
 def _express(path: str, text: str) -> list:
     recv = set(re.findall(
         r"\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:await\s+)?(?:express\s*\(|express\.Router\s*\(|Router\s*\(|"
@@ -192,7 +195,7 @@ def _express(path: str, text: str) -> list:
         args = _split_args(text[paren + 1:end])[1:]
         depends, calls, handler = set(), set(), "anonymous"
         for k, a in enumerate(args):
-            if re.match(r"(async\s+)?(function\b|\(?[\w$,\s{}:.]*\)?\s*=>)", a):
+            if re.match(INLINE_FN, a):
                 calls |= _calls(a)
             else:
                 depends |= _names(a) | _calls(a)
@@ -210,8 +213,13 @@ def _express(path: str, text: str) -> list:
                 if u_r == recv_name and pos < before and (not pfx or p.startswith(pfx)):
                     depends |= names
         method = "ANY" if m.group(2) == "all" else m.group(2)
-        out.append(_route(method, p, handler, _line(text, m.start()), "express", set(), depends, calls,
-                          text[m.start():end]))
+        route = _route(method, p, handler, _line(text, m.start()), "express", set(), depends, calls,
+                       text[m.start():end])
+        if args and handler == "anonymous" and not any(re.match(INLINE_FN, a) for a in args):
+            # `app.put('/x', guard())` names no handler of its own. Whether it only guards a route served
+            # elsewhere is for the engine to judge against the model's control markers.
+            route["registers_only"] = [sorted(_names(a) | _calls(a)) for a in args]
+        out.append(route)
     return out
 
 

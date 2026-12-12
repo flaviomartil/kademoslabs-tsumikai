@@ -555,6 +555,33 @@ app.use(express.static('public'))
     assert "requireAuth" not in r["ANY /ftp"]["depends"]
 
 
+def test_removing_a_guard_only_registration_is_a_control_removed_not_a_route_removed(pr):
+    # The route is served elsewhere (generated at run time); this file only registers its guard.
+    src = ("const express = require('express'); const app = express();\n"
+           "app.put('/api/products/:id', security.require_role())\n"
+           "app.get('/api/reports', security.require_role(), reports.list())\n"
+           "app.get('/api/status', status.show())\n")
+    r = routes_of("server.ts", src)
+    assert r["PUT /api/products/{id}"]["registers_only"] == [["security.require_role"]]
+    base, head = pr
+    for d in (base, head):
+        (d / "web").mkdir()
+    (base / "web/server.ts").write_text(src)
+
+    def without(line):
+        (head / "web/server.ts").write_text("\n".join(x for x in src.splitlines() if line not in x) + "\n")
+        return check(base, head)
+
+    out = without("/api/products/:id")                           # deleted, or commented out: the same thing
+    item = next(g for g in out["gate_items"] if g["title"] == "Control removed from PUT /api/products/{id}")
+    assert out["verdict"] == "amber" and item["level"] == "review" and "require_role" in item["reason"]
+    assert check(base, head, reviewed_by="@appsec")["verdict"] == "green"
+    # a registration with a handler of its own going away is the route going away
+    assert without("/api/reports")["verdict"] == "green"
+    # one call that is not a control marker may be the handler, so its removal is a route removal too
+    assert without("/api/status")["verdict"] == "green"
+
+
 def test_openapi_server_base_path_is_part_of_every_operation():
     from tsumikai.extract_lex import openapi
     ops = lambda text: {f"{r['method']} {r['path']}" for r in openapi("openapi.yaml", text)["routes"]}
