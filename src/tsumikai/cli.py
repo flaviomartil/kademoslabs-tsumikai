@@ -441,7 +441,8 @@ def _scope_args(c) -> None:
     c.add_argument("--findings", action="append", help="SARIF from an external scanner (repeatable)")
     c.add_argument("--hypotheses", help="JSON list of proposed (e.g. AI-generated) threat scenarios")
     c.add_argument("--reviewed-by", help="identity of a designated reviewer who approved this change, as "
-                   "attested by the pipeline; clears coverage gaps, hypotheses and architecture review items")
+                   "attested by the pipeline; clears coverage gaps, removed guard registrations, hypotheses "
+                   "and architecture review items")
     c.add_argument("--inputs-approved-by", help="identity of the code owner whose approval of this revision's "
                    ".tsumikai/ edits the pipeline has verified; only used with policy inputs_from: head-if-codeowners")
     c.add_argument("--today", help=argparse.SUPPRESS)

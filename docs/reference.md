@@ -54,7 +54,7 @@ or detected, `explain` and `coverage` review the whole repository.
 | `--base-tf-plan FILE` | The same for the base revision, to compare plan with plan. |
 | `--findings FILE` | SARIF from an external scanner. Repeatable. |
 | `--hypotheses FILE` | JSON list of proposed scenarios. |
-| `--reviewed-by ID` | A designated reviewer approved this change, as attested by the pipeline. Clears coverage gaps, hypotheses and architecture review items only. |
+| `--reviewed-by ID` | A designated reviewer approved this change, as attested by the pipeline. Clears coverage gaps, removed guard registrations, hypotheses and architecture review items only. |
 | `--inputs-approved-by ID` | A code owner approved this revision's `.tsumikai/` edits, as verified by the pipeline. Used only with policy `inputs_from: head-if-codeowners`. |
 
 **Output**

@@ -71,6 +71,7 @@ class Analysis:
     bindings: list = field(default_factory=list)
     notes: list = field(default_factory=list)
     unsupported: dict = field(default_factory=dict)   # path -> frameworks used whose routing is not extracted
+    path_guards: dict = field(default_factory=dict)   # path -> guards applied to a URL prefix (Express use)
     contract: dict = field(default_factory=dict)      # OpenAPI vs code: correlated / undocumented / unimplemented
 
 
@@ -81,7 +82,8 @@ def _extract(kind: str, path: str, text: str):
         if kind == "tf":
             return "ok", extract_iac.tf_resources(path, text)
         if kind == "lex":
-            return "ok", {**extract_lex.extract(path, text), "unsupported": detect.unsupported(path, text)}
+            data = extract_lex.extract(path, text)
+            return "ok", {**data, "unsupported": sorted(set(detect.unsupported(path, text)) | set(data["unresolved"]))}
         if kind == "openapi":
             return "ok", extract_lex.openapi(path, text)
         return "ok", extract_iac.workflow(path, text)
@@ -203,6 +205,8 @@ def analyse(tree, cfg: Config, junit: Junit | None, assume_tests_pass: bool, pla
             continue
         if kind in ("py", "lex") and not test and data["unsupported"]:
             a.unsupported[path] = data["unsupported"]
+        if kind == "lex" and not test and data.get("path_guards"):
+            a.path_guards[path] = data["path_guards"]
         if kind == "py":
             a.bindings += data["bindings"] + cache[(path, bid, "bind")]
             if test:
@@ -219,6 +223,20 @@ def analyse(tree, cfg: Config, junit: Junit | None, assume_tests_pass: bool, pla
         else:
             eid = f"workflow:{path}"
             a.elements[eid] = Element(eid, "workflow", path, path, 1, data["digest"], data)
+    # An operationId that names a Python function (`api.users.get_user`, as connexion routes them) ties
+    # the declared operation to its implementation, so the handler is read like any other route.
+    for cpath, r in contract:
+        mod, _, fn = str(r.get("handler") or "").rpartition(".")
+        stem = mod.replace(".", "/")
+        hits = [f for f in pyfiles if stem and (f in (stem + ".py", stem + "/__init__.py")
+                                                 or f.endswith(("/" + stem + ".py", "/" + stem + "/__init__.py")))]
+        if len(hits) == 1 and fn in pyfiles[hits[0]].get("funcs", {}):
+            f = pyfiles[hits[0]]["funcs"][fn]
+            linked = {**{k: v for k, v in r.items() if k != "declared_only"}, "handler": fn, "router": "",
+                      "framework": "openapi-handler", "depends": sorted(set(r["depends"]) | set(f["depends"])),
+                      "calls": list(f["calls"]),
+                      "digest": hashlib.sha256((r["digest"] + f["digest"]).encode()).hexdigest()[:16]}
+            pyfiles[hits[0]] = {**pyfiles[hits[0]], "routes": pyfiles[hits[0]]["routes"] + [linked]}
     # code first: a route found only in an API contract is kept, but marked declared-only
     code = _link_python(pyfiles, a.notes) + routes
     for path, r in code + contract:
@@ -583,8 +601,9 @@ def run(head, base, cfg: Config, *, head_sha: str = "", junit_paths: list | None
                      f"must re-confirm it and move the date in {DIR}/model.yaml.")
     if reviewed_by:
         notes.append(f"Reviewer attestation supplied by the pipeline: {reviewed_by}. It clears coverage gaps, "
-                     "hypotheses and architecture review items only; it never substitutes for test evidence "
-                     "or an exception.")
+                     "removed guard registrations, hypotheses and architecture review items only; it never "
+                     "substitutes for test "
+                     "evidence or an exception.")
 
     # ---- Q1: what are we working on? the model diff -----------------------
     diff = {}
@@ -606,7 +625,7 @@ def run(head, base, cfg: Config, *, head_sha: str = "", junit_paths: list | None
                          "clears": "Fix the file so it parses."})
         elif p in H.unsupported:
             fw = ", ".join(H.unsupported[p])
-            gaps.append({"where": p, "reason": f"uses {fw}, whose routing tsumikai does not extract: the file "
+            gaps.append({"where": p, "reason": f"uses {fw}, which tsumikai does not extract: the file "
                          "was read without error, but the endpoints it defines or serves are not modelled",
                          "clears": "Describe the API with an OpenAPI document so its operations are modelled; "
                          "or a designated reviewer looks at the change and the pipeline passes --reviewed-by; or "
@@ -866,6 +885,49 @@ def run(head, base, cfg: Config, *, head_sha: str = "", junit_paths: list | None
             gate_items.append({"level": "review", "fingerprint": "", "title": f"Coverage gap: {g['where']}",
                                "reason": g["reason"], "clears": g["clears"]})
 
+    # A control can be removed without any modelled route changing, when the route it protects is served
+    # elsewhere: generated at run time by a library, or registered in another file.
+    #  - `app.put('/x', isAuthorized())` names no handler. Deleting it is not a route removal.
+    #  - `app.use('/x', isAuthorized())` deleted while no route under /x is removed or held with it.
+    markers = sorted({m for c in (cfg.model.get("conventions") or {}).values() for m in (c or {}).get("markers") or []})
+    lost = []                                           # (where it applied, file, controls, why the route remains)
+    for eid in removed:
+        el = B.elements[eid]
+        args = el.props.get("registers_only") or []
+        hits = [rules._marker_hit(set(a), markers) for a in args]
+        if args and all(hits):
+            lost.append((el.name, el.file, sorted(set(hits)), "The registration named no handler, so the route "
+                         "is served elsewhere and stays reachable without the check"))
+    if B is not None:
+        kept = [(g["path"], rules._marker_hit(set(g["names"]), markers))
+                for gs in H.path_guards.values() for g in gs]
+        for f, gs in sorted(B.path_guards.items()):
+            # Skip a guard whose loss is already accounted for: a route under it was removed with it, or
+            # is held by this decision in its own right.
+            held = {g.get("element") for g in gate_items}
+            judged = [el.props["path"] for eid, el in B.elements.items() if el.kind == "route" and el.file == f
+                      and (eid in removed or (eid in diff and eid in held))]
+            for g in gs:
+                hit = rules._marker_hit(set(g["names"]), markers)
+                if not hit or any(p.startswith(g["path"]) for p in judged):
+                    continue
+                if any(h == hit and g["path"].startswith(p) for p, h in kept):
+                    continue                            # still applied to this path, here or after a move
+                if not any(x[0] == g["path"] and x[1] == f and hit in x[2] for x in lost):
+                    lost.append((g["path"], f, [hit], "No route under that path is held by this decision, "
+                                 "so whatever else it protected there (other methods, routes served elsewhere) "
+                                 "may now be reachable without the check"))
+    for where, f, controls, why in lost:
+        names = ", ".join(controls)
+        if reviewed_by:
+            notes.append(f"{f} no longer applies {names} to {where}; reviewed by {reviewed_by}.")
+            continue
+        gate_items.append({
+            "level": "review", "fingerprint": "", "title": f"Control removed from {where}",
+            "reason": f"{f} no longer applies {names} to {where}. {why}",
+            "clears": "Restore the registration; or a designated reviewer confirms the route is gone or "
+                      "protected another way and the pipeline passes --reviewed-by."})
+
     levels = {g["level"] for g in gate_items}
     verdict = "red" if "block" in levels else "amber" if "review" in levels else "green"
 
@@ -878,8 +940,9 @@ def run(head, base, cfg: Config, *, head_sha: str = "", junit_paths: list | None
     for fw, els in sorted(by_fw.items()):
         if fw == "openapi":
             continue
-        deep = fw in ("fastapi", "flask")
-        caps.append({"component": f"{fw} routes", "state": "supported" if deep else "partial",
+        deep = fw in ("fastapi", "flask", "openapi-handler")
+        label = "OpenAPI operations linked to Python handlers" if fw == "openapi-handler" else f"{fw} routes"
+        caps.append({"component": label, "state": "supported" if deep else "partial",
                      "reason": f"{len(els)} operation(s) resolved" + ("" if deep else
                                "; one file at a time, so mounts and guards in other files are not seen")})
     if H.contract:

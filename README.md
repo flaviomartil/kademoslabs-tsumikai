@@ -1,17 +1,39 @@
-# tsumikai
+<p align="center">
+  <picture>
+    <source
+      media="(prefers-color-scheme: dark)"
+      srcset="docs/assets/tsumikai-dark.png">
+    <img
+      src="docs/assets/tsumikai-light.png"
+      alt="tsumikai"
+      width="480">
+  </picture>
+</p>
 
-[![CircleCI](https://dl.circleci.com/status-badge/img/gh/kademoslabs/tsumikai/tree/main.svg?style=shield)](https://dl.circleci.com/status-badge/redirect/gh/kademoslabs/tsumikai/tree/main)
-[![License](https://img.shields.io/github/license/kademoslabs/tsumikai)](LICENSE)
-[![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)](pyproject.toml)
-[![Threat model: STRIDE](https://img.shields.io/badge/threat%20model-STRIDE-informational)](docs/reference.md#threat-rules)
-[![Runs in any CI](https://img.shields.io/badge/runs%20in-any%20CI-success)](docs/ci.md)
-[![Contributions welcome](https://img.shields.io/badge/contributions-welcome-brightgreen)](CONTRIBUTING.md)
+<p align="center">
+  <strong>Continuous threat modelling for every pull request.</strong>
+</p>
 
-**Continuous threat modelling for every pull request.**
+<p align="center">
+  <a href="https://dl.circleci.com/status-badge/redirect/gh/kademoslabs/tsumikai/tree/main"><img src="https://dl.circleci.com/status-badge/img/gh/kademoslabs/tsumikai/tree/main.svg?style=shield" alt="CircleCI"></a>
+  <a href="https://github.com/kademoslabs/tsumikai/actions/workflows/integration.yml"><img src="https://github.com/kademoslabs/tsumikai/actions/workflows/integration.yml/badge.svg" alt="Action integration"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/kademoslabs/tsumikai" alt="License"></a>
+  <a href="pyproject.toml"><img src="https://img.shields.io/badge/python-3.10%2B-blue" alt="Python 3.10+"></a>
+  <a href="docs/reference.md#threat-rules"><img src="https://img.shields.io/badge/threat%20model-STRIDE-informational" alt="Threat model: STRIDE"></a>
+  <a href="docs/ci.md"><img src="https://img.shields.io/badge/runs%20in-any%20CI-success" alt="Runs in any CI"></a>
+  <a href="CONTRIBUTING.md"><img src="https://img.shields.io/badge/contributions-welcome-brightgreen" alt="Contributions welcome"></a>
+</p>
 
-tsumikai finds the security-relevant changes in your code and infrastructure, applies STRIDE, checks each
+Tsumikai (tsoo-mee-kai) finds the security-relevant changes in your code and infrastructure, applies STRIDE, checks each
 required control against the implementation and the test evidence, and says what must change before you
 merge. It is a command-line program, so it runs locally and in any CI/CD system.
+
+<p align="center">
+  <img
+    src="docs/demo/02-pull-request.gif"
+    alt="A pull request adds a download endpoint. tsumikai returns amber and names the missing tenant check, explains the threat, and returns green once the fix and its test are in."
+    width="900">
+</p>
 
 On every change it answers five things:
 
@@ -104,19 +126,26 @@ Requires Python 3.10 or later. Change reviews need git.
 
 ```bash
 python -m venv .venv && source .venv/bin/activate
-python -m pip install "git+https://github.com/kademoslabs/tsumikai.git"
+python -m pip install tsumikai
 tsumikai --version
 ```
 
-In a pipeline, pin a tag or commit: `…/tsumikai.git@<tag-or-commit>`. To try the bundled example, clone
-the repository instead and run `python -m pip install .` inside it.
+In a pipeline, pin the version: `tsumikai==<version>`. To run unreleased code, install from the
+repository: `python -m pip install "git+https://github.com/kademoslabs/tsumikai.git@<tag-or-commit>"`.
 
 ## Quick start
+
+<p align="center">
+  <img
+    src="docs/demo/01-setup.gif"
+    alt="Installing tsumikai, running doctor on an API that has never been threat-modelled, creating the model files and running the first full review."
+    width="900">
+</p>
 
 **1. See it work on the bundled example**
 
 ```bash
-cd tsumikai
+git clone https://github.com/kademoslabs/tsumikai.git && cd tsumikai
 tsumikai check --repo examples/exports-api --full \
   --junit examples/exports-api/evidence/junit.xml          # green
 tsumikai check --repo examples/exports-api --full           # amber: three controls lost their test evidence
@@ -184,6 +213,11 @@ Ready-to-copy configurations: [CircleCI](examples/ci/circleci.yml) and
 [`action.yml`](action.yml). Start in advisory mode (`--advisory`) and switch to enforcing once the team
 trusts the decisions.
 
+The Action is exercised end to end on GitHub-hosted runners by the
+[action integration workflow](https://github.com/kademoslabs/tsumikai/actions/workflows/integration.yml),
+with the reproducible scenarios and expected job conclusions in
+[the integration suite](integration/README.md).
+
 Recipes for each CI system, the deployment gate and scheduled reviews:
 [CI and deployment runbook](docs/ci.md).
 
@@ -204,7 +238,15 @@ Recipes for each CI system, the deployment gate and scheduled reviews:
 | `tsumikai init` | Scaffold `.tsumikai/`. |
 | `tsumikai hypothesize` | Optional AI pass (below). |
 
-Every flag: [Reference](docs/reference.md#commands).
+<p align="center">
+  <img
+    src="docs/demo/03-features.gif"
+    alt="tsumikai impact, coverage and controls run on the example service."
+    width="900">
+</p>
+
+Every flag: [Reference](docs/reference.md#commands). The recordings on this page are generated by
+[`docs/demo/record.sh`](docs/demo/README.md).
 
 ## Configuration
 
@@ -253,7 +295,7 @@ and never red. [Details](docs/evidence.md#scanner-findings)
 
 `tsumikai hypothesize --out h.json` asks Claude for scenarios the rules may have missed on the changed
 elements, and `tsumikai check --hypotheses h.json` feeds them to the gate as hypotheses. It needs
-`pip install "tsumikai[ai] @ git+https://github.com/kademoslabs/tsumikai.git"` and Anthropic credentials. It **sends excerpts of the changed source files
+`pip install "tsumikai[ai]"` and Anthropic credentials. It **sends excerpts of the changed source files
 to the Claude API**, so it runs only when you invoke it.
 
 ## Documentation
@@ -268,9 +310,11 @@ to the Claude API**, so it runs only when you invoke it.
 | Wire a pipeline or a deployment gate | [CI and deployment runbook](docs/ci.md) |
 | Refine a story, describe a change, file a ticket | [Story, change and risk templates](docs/templates.md) |
 | Know exactly what counts as evidence | [Evidence rules](docs/evidence.md) |
+| Bind a Go test in a module root package | [Go root-package example](docs/go-root-package.md) |
 | Look up a flag, a setting, a rule or the JSON output | [Reference](docs/reference.md) |
 | Check whether my stack is supported | [Supported stacks and limits](docs/supported-stacks.md) |
 | Maintain tsumikai | [Acceptance scenarios](docs/scenarios.md) |
+| Run the Action integration suite | [Action integration](integration/README.md) |
 
 Index: [docs/README.md](docs/README.md).
 

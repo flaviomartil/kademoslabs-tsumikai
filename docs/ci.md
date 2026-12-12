@@ -6,7 +6,9 @@ deployment gate and a scheduled review, on any CI system.
 tsumikai is a command-line program. Nothing in it is specific to one CI product. Ready-to-copy
 configurations are in [`examples/ci/`](../examples/ci): [CircleCI](../examples/ci/circleci.yml) and
 [GitHub Actions](../examples/ci/github-actions.yml), which uses the composite action in
-[`action.yml`](../action.yml).
+[`action.yml`](../action.yml). The Action's own reproducible scenarios, advisory/enforcement checks,
+expected job conclusions and troubleshooting are in
+[Action integration](../integration/README.md).
 
 [← Documentation index](README.md)
 
@@ -88,7 +90,7 @@ jobs:
     steps:
       - checkout
       - run: git fetch origin main
-      - run: python -m pip install -r requirements.txt "git+https://github.com/kademoslabs/tsumikai.git@<tag-or-commit>"
+      - run: python -m pip install -r requirements.txt "tsumikai==<version>"
       - run:
           name: Tests
           command: |
@@ -131,7 +133,7 @@ threat-model:
   rules: [{if: $CI_PIPELINE_SOURCE == "merge_request_event"}]
   variables: {GIT_DEPTH: "0"}
   script:
-    - pip install "git+https://github.com/kademoslabs/tsumikai.git@<tag-or-commit>"
+    - pip install "tsumikai==<version>"
     - tests=0; pytest --junitxml=junit.xml || tests=$?
     - gate=0; tsumikai check --junit junit.xml --report tsumikai-report.md --json tsumikai-decision.json || gate=$?
     - if [ "$gate" -ne 0 ]; then exit "$gate"; fi
@@ -147,7 +149,7 @@ threat-model:
 steps:
   - checkout: self
     fetchDepth: 0
-  - script: pip install "git+https://github.com/kademoslabs/tsumikai.git@<tag-or-commit>" && pytest --junitxml=junit.xml
+  - script: pip install "tsumikai==<version>" && pytest --junitxml=junit.xml
     continueOnError: true
   - script: tsumikai check --junit junit.xml --report $(Build.ArtifactStagingDirectory)/tsumikai-report.md
 ```
@@ -162,7 +164,7 @@ stage('Threat model') {
   steps {
     sh 'git fetch origin "$CHANGE_TARGET"'
     sh '''
-      pip install "git+https://github.com/kademoslabs/tsumikai.git@<tag-or-commit>"
+      pip install "tsumikai==<version>"
       tests=0; pytest --junitxml=junit.xml || tests=$?
       gate=0; tsumikai check --junit junit.xml --report tsumikai-report.md || gate=$?
       if [ "$gate" -ne 0 ]; then exit "$gate"; fi
@@ -184,7 +186,8 @@ exit "$tests"
 ```
 
 **GitHub Actions** uses the composite action. Its outputs are `execution` (`complete` or `error`),
-`verdict` and `tm_update_needed`.
+`verdict` and `tm_update_needed`. The integration suite exercises the composite Action on GitHub-hosted
+runners in both advisory and enforcement modes; see [Action integration](../integration/README.md).
 
 ## Ownership and approvals
 
@@ -202,7 +205,7 @@ tsumikai does not query it. Two flags let the pipeline pass on what it has verif
 
 | Flag | The pipeline is saying | Effect |
 |---|---|---|
-| `--reviewed-by <identity>` | A designated reviewer approved this change (an approval rule, a label only that group can set). | Clears coverage gaps, hypotheses and architecture review items. Never clears missing test evidence, a failed test or a prohibited configuration. |
+| `--reviewed-by <identity>` | A designated reviewer approved this change (an approval rule, a label only that group can set). | Clears coverage gaps, removed guard registrations, hypotheses and architecture review items. Never clears missing test evidence, a failed test or a prohibited configuration. |
 | `--inputs-approved-by <identity>` | The Git host confirms a code owner approved this revision's `.tsumikai/` edits. | With policy `inputs_from: head-if-codeowners` and CODEOWNERS covering `.tsumikai/` on the target branch, the change's own model, exceptions and baseline are used. Without the flag they stay proposals. |
 
 Both are recorded in the decision. Pass them only from a step that has checked.

@@ -15,6 +15,7 @@ from tsumikai.model import fingerprint
 from tsumikai.trees import DirTree
 
 EXAMPLE = Path(__file__).parent.parent / "examples" / "exports-api"
+GO_ROOT = Path(__file__).parent.parent / "examples" / "go-root-package"
 TODAY = dt.date(2026, 12, 11)
 
 NEW_ROUTE = '''
@@ -487,6 +488,177 @@ axios.get('/api/other', {});
     assert "auditLog" in r["DELETE /admin/tenants/{id}"]["calls"]
 
 
+def test_commented_out_routes_and_guards_are_not_read_as_code():
+    from tsumikai.extract_lex import strip_comments
+    src = """
+const express = require('express'); const app = express();
+// app.put('/api/products/:id', isAuthorized())
+/* app.delete('/api/products/:id', denyAll())
+   app.use(requireAuth) */
+app.get('/api/products', (req, res) => res.json([]))   // app.use(lateGuard)
+const docs = 'http://example.test//not-a-comment'
+"""
+    r = routes_of("server.ts", src)
+    assert set(r) == {"GET /api/products"}                       # a disabled guard is not a control
+    assert not {"requireAuth", "lateGuard"} & set(r["GET /api/products"]["depends"])
+    stripped = strip_comments(src)
+    assert len(stripped) == len(src) and stripped.count("\n") == src.count("\n")   # offsets and lines kept
+    assert "//not-a-comment" in stripped
+    go = routes_of("main.go", 'package main\nfunc main() {\n\tr := gin.Default()\n'
+                              '\t// r.GET("/old", AuthRequired(), old)\n\tr.GET("/new", handler)\n}\n')
+    assert set(go) == {"GET /new"}
+
+
+def test_routes_module_that_is_handed_its_router_is_extracted():
+    # No mention of the framework anywhere: `app` arrives as an argument.
+    r = routes_of("app/routes/index.js", """
+const index = (app, db) => {
+    app.get("/benefits", isLoggedIn, benefitsHandler.displayBenefits);
+    app.get("/allocations/:userId", isLoggedIn, allocationsHandler.displayAllocations);
+    app.post("/login", sessionHandler.handleLoginRequest);
+};
+module.exports = index;
+""")
+    assert set(r) == {"GET /benefits", "GET /allocations/{userId}", "POST /login"}
+    assert "isLoggedIn" in r["GET /benefits"]["depends"] and "isLoggedIn" not in r["POST /login"]["depends"]
+
+
+def test_route_registrations_that_cannot_be_modelled_are_reported_not_skipped(pr):
+    from tsumikai.extract_lex import extract
+    unknown = extract("api.js", "module.exports = (api) => {\n  api.get('/users', (req, res) => res.json([]))\n}\n")
+    assert unknown["routes"] == [] and any("`api`" in u for u in unknown["unresolved"])
+    dynamic = extract("t.js", "const router = require('express').Router()\n"
+                              "for (const page of pages) { router.get(`/${page}`, (req, res) => res.render(page)) }\n")
+    assert dynamic["routes"] == [] and dynamic["unresolved"] == ["Express route paths built at run time"]
+    client = extract("client.js", "const users = await axios.get('/api/users', config)\nhttp.post('/x', body)\n")
+    assert client == {"routes": [], "unresolved": [], "path_guards": []}             # an HTTP client call is not a route
+    base, head = pr
+    (head / "web").mkdir()
+    (head / "web/api.js").write_text("module.exports = (api) => {\n  api.get('/users', (req, res) => res.json([]))\n}\n")
+    out = check(base, head)
+    gap = next(g for g in out["coverage"]["gaps"] if g["where"] == "web/api.js")
+    assert out["verdict"] == "amber" and "not a recognised router" in gap["reason"]
+
+
+def test_a_mount_that_serves_content_is_an_endpoint():
+    r = routes_of("server.ts", """
+const express = require('express'); const app = express();
+app.use('/ftp', serveIndexMiddleware, serveIndex('ftp', { icons: true }))
+app.use('/private', requireAuth)
+app.use('/private/files', express.static('files'))
+app.use('/support/logs/:file', serveLogFiles())
+app.use('/solve', verify.serverSideChallenges())
+app.use(express.static('public'))
+""")
+    assert set(r) == {"ANY /ftp", "ANY /private/files", "ANY /support/logs/{file}"}
+    assert "requireAuth" in r["ANY /private/files"]["depends"]      # the earlier guard on the prefix applies
+    assert "requireAuth" not in r["ANY /ftp"]["depends"]
+
+
+def test_removing_a_guard_only_registration_is_a_control_removed_not_a_route_removed(pr):
+    # The route is served elsewhere (generated at run time); this file only registers its guard.
+    src = ("const express = require('express'); const app = express();\n"
+           "app.put('/api/products/:id', security.require_role())\n"
+           "app.get('/api/reports', security.require_role(), reports.list())\n"
+           "app.get('/api/status', status.show())\n")
+    r = routes_of("server.ts", src)
+    assert r["PUT /api/products/{id}"]["registers_only"] == [["security.require_role"]]
+    base, head = pr
+    for d in (base, head):
+        (d / "web").mkdir()
+    (base / "web/server.ts").write_text(src)
+
+    def without(line):
+        (head / "web/server.ts").write_text("\n".join(x for x in src.splitlines() if line not in x) + "\n")
+        return check(base, head)
+
+    out = without("/api/products/:id")                           # deleted, or commented out: the same thing
+    item = next(g for g in out["gate_items"] if g["title"] == "Control removed from PUT /api/products/{id}")
+    assert out["verdict"] == "amber" and item["level"] == "review" and "require_role" in item["reason"]
+    assert check(base, head, reviewed_by="@appsec")["verdict"] == "green"
+    # a registration with a handler of its own going away is the route going away
+    assert without("/api/reports")["verdict"] == "green"
+    # one call that is not a control marker may be the handler, so its removal is a route removal too
+    assert without("/api/status")["verdict"] == "green"
+
+
+def test_removing_a_path_guard_that_changes_no_route_in_its_file_is_a_control_removed(pr):
+    # /api/items is generated at run time and /admin is a router from another file: neither is a route here.
+    src = ("const express = require('express'); const app = express();\n"
+           "app.use('/api/items/:id', security.require_role())\n"
+           "app.use('/admin', security.require_role(), adminRouter)\n"
+           "app.use('/reports', security.require_role())\n"
+           "app.get('/reports/daily', reports.daily())\n"
+           "app.use('/assets', compression())\n"
+           "app.use('/orders', security.require_role())\n"
+           "app.post('/orders', security.require_role(), orders.create())\n"
+           "app.get('/orders', security.get_current_user(), orders.list())\n")
+    base, head = pr
+    for d in (base, head):
+        (d / "web").mkdir()
+    (base / "web/server.ts").write_text(src)
+
+    def change(old, new=""):
+        assert old in src
+        (head / "web/server.ts").write_text(src.replace(old, new))
+        out = check(base, head)
+        return out["verdict"], [g["title"] for g in out["gate_items"] if g["title"].startswith("Control removed")]
+
+    assert change("app.use('/api/items/:id', security.require_role())\n") == \
+        ("amber", ["Control removed from /api/items/{id}"])
+    assert change("security.require_role(), adminRouter", "adminRouter") == ("amber", ["Control removed from /admin"])
+    assert check(base, head, reviewed_by="@appsec")["verdict"] == "green"
+    # widened to a parent path, the guard still applies
+    assert change("app.use('/api/items/:id', security", "app.use('/api/items', security") == ("green", [])
+    # a route in the same file carries the guard, so its removal is judged on that route, once
+    verdict, removed = change("app.use('/reports', security.require_role())\n")
+    assert verdict == "amber" and removed == []
+    # the routes under it keep a guard of their own, so none is held; the path guard covered every other method too
+    assert change("app.use('/orders', security.require_role())\n") == ("amber", ["Control removed from /orders"])
+    # the guard and the only route under it removed together: the route is gone
+    assert change("app.use('/reports', security.require_role())\napp.get('/reports/daily', reports.daily())\n") \
+        == ("green", [])
+    # middleware that is not a control marker is not a control
+    assert change("app.use('/assets', compression())\n") == ("green", [])
+
+
+def test_openapi_server_base_path_is_part_of_every_operation():
+    from tsumikai.extract_lex import openapi
+    ops = lambda text: {f"{r['method']} {r['path']}" for r in openapi("openapi.yaml", text)["routes"]}
+    paths = "paths:\n  /orders:\n    post: {operationId: createOrder}\n"
+    assert ops("openapi: 3.0.0\nservers:\n  - url: /b2b/v2\n" + paths) == {"POST /b2b/v2/orders"}
+    assert ops("openapi: 3.0.0\nservers:\n  - url: https://api.example.test/v1/\n" + paths) == {"POST /v1/orders"}
+    assert ops("swagger: '2.0'\nbasePath: /api\n" + paths) == {"POST /api/orders"}
+    assert ops("openapi: 3.0.0\nservers:\n  - url: https://api.example.test\n" + paths) == {"POST /orders"}
+    # servers that disagree about the prefix leave the declared paths as they are
+    assert ops("openapi: 3.0.0\nservers:\n  - url: /v1\n  - url: /v2\n" + paths) == {"POST /orders"}
+
+
+def test_openapi_operation_is_linked_to_the_python_handler_it_names(tmp_path):
+    (tmp_path / ".tsumikai").mkdir()
+    (tmp_path / ".tsumikai/model.yaml").write_text(
+        "version: 1\nservice: {name: api, owners: ['@t'], exposure: internet}\n"
+        "conventions:\n  authentication: {markers: [token_validator]}\n")
+    (tmp_path / "openapi.yml").write_text(
+        "openapi: 3.0.0\npaths:\n  /me:\n    get: {operationId: api_views.users.me}\n"
+        "  /users/_debug:\n    get: {operationId: api_views.users.debug}\n"
+        "  /books:\n    get: {operationId: api_views.books.missing}\n")
+    (tmp_path / "api_views").mkdir()
+    (tmp_path / "api_views/__init__.py").write_text("")
+    (tmp_path / "api_views/users.py").write_text(
+        "from flask import request\n\ndef token_validator(h):\n    return h\n\n"
+        "def me():\n    return token_validator(request.headers.get('Authorization'))\n\n"
+        "def debug():\n    return {'users': []}\n")
+    t = DirTree(str(tmp_path))
+    r = engine.run(t, None, engine.load_config(t, None, TODAY, None), head_sha="abc1234")
+    authn = {x["element_id"][6:]: x for x in r["threats"] if x["control_id"] == "CTL-AUTHN"}
+    assert authn["GET /me"]["status"] == "implemented"            # the check inside the handler is seen
+    assert authn["GET /users/_debug"]["status"] == "not_evidenced"
+    assert authn["GET /books"]["status"] == "not_evidenced"       # names no function: still declared-only
+    assert r["contract"]["correlated"] == ["route:GET /me", "route:GET /users/_debug"]
+    assert r["contract"]["unimplemented"] == ["route:GET /books"]
+
+
 @pytest.mark.parametrize("path,src,route,marker", [
     ("x.controller.ts", "@UseGuards(JwtAuthGuard)\n@Controller('exports')\nexport class C {\n  @Get(':id')\n  @UseGuards(TenantGuard)\n  one(@Param('id') id: string) { return 1; }\n}", "GET /exports/{id}", "TenantGuard"),
     ("A.java", '@RestController\n@RequestMapping("/api")\npublic class A {\n  @DeleteMapping("/t/{id}")\n  @PreAuthorize("hasRole(\'ADMIN\')")\n  public void del(@PathVariable Long id) { audit.record(id); }\n}', "DELETE /api/t/{id}", "PreAuthorize"),
@@ -522,6 +694,52 @@ def test_go_service_end_to_end_with_comment_bound_test(tmp_path):
     j = tmp_path / "go.xml"
     j.write_text('<testsuite><testcase classname="github.com/acme/go-svc/api" name="TestExportDeniesOtherTenant"/></testsuite>')
     assert check(base, head, junit=j)["verdict"] == "green"
+
+
+def test_go_chi_example_records_current_cross_file_extraction_limits():
+    # examples/go-chi is the regression target for issue #4. Its effective inventory is /health plus
+    # /api/exports and its children; the current file-local extractor sees only the paths below.
+    root = Path(__file__).parent.parent / "examples" / "go-chi"
+    observed = {}
+    for path in sorted(root.rglob("*.go")):
+        observed.update(routes_of(str(path), path.read_text()))
+    assert set(observed) == {"GET /health", "GET /", "GET /{id}"}
+    assert "GET /api/exports/{id}/download" not in observed
+    assert all("Authenticate" not in r["depends"] and "RequireExportRead" not in r["depends"]
+               for r in observed.values())
+
+
+def test_laravel_example_records_current_extraction_limits():
+    # examples/laravel-api is served under /api and guards /exports/mine in the controller constructor.
+    # The file-local extractor applies neither: paths carry no /api prefix and that route shows no guard.
+    path = Path(__file__).parent.parent / "examples" / "laravel-api" / "routes" / "api.php"
+    observed = routes_of("routes/api.php", path.read_text())
+    assert set(observed) == {"GET /health", "GET /exports/public-summary", "GET /exports/mine",
+                             "GET /exports/{export}", "GET /admin/exports", "DELETE /admin/exports/{export}"}
+    assert not observed["GET /exports/mine"]["depends"]              # controller middleware is not seen
+    assert "auth" in observed["GET /exports/{export}"]["depends"]    # route-level middleware is
+    assert "auth" in observed["GET /admin/exports"]["depends"]       # and so is group middleware
+    assert "can" in observed["DELETE /admin/exports/{export}"]["depends"]
+
+
+def test_go_root_package_test_needs_explicit_junit_binding(tmp_path):
+    root = tmp_path / "go-root-package"
+    shutil.copytree(GO_ROOT, root)
+    t = DirTree(str(root))
+    cfg = engine.load_config(t, None, TODAY, None)
+    errors, _ = validate.check(cfg)
+    assert not errors, errors
+    matched = engine.run(t, None, cfg, head_sha="abc1234",
+                         junit_paths=[str(root / "evidence" / "junit.xml")])
+    assert matched["verdict"] == "green"
+    assert [(b["control"], b["target"], b["outcome"]) for b in matched["bindings"]] == [
+        ("CTL-TENANT-ISOLATION", "route:GET /api/exports/{id}", "passed")]
+    unmatched = engine.run(t, None, cfg, head_sha="abc1234",
+                           junit_paths=[str(root / "evidence" / "unmatched-junit.xml")])
+    assert unmatched["verdict"] == "amber"
+    assert [b["outcome"] for b in unmatched["bindings"]] == ["not-run"]
+    assert any("no JUnit result matched" in n and "example.com/exportsvc::TestExportDeniesOtherTenant" in n
+               for n in unmatched["notes"])
 
 
 def test_route_known_only_from_an_api_contract_needs_proof(pr):
