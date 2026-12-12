@@ -60,6 +60,37 @@ def _match(text: str, i: int, open_: str, close: str) -> int:
     return end - 1
 
 
+def strip_comments(text: str) -> str:
+    """Blank out `//` and `/* */` comments, keeping every offset and line number. A route or a guard
+    that has been commented out is not part of the program, and must not be read as if it were."""
+    out, i, n, q = list(text), 0, len(text), None
+    while i < n:
+        c = text[i]
+        if q:
+            if c == "\\":
+                i += 2
+                continue
+            if c == q or (c == "\n" and q != "`"):
+                q = None
+        elif c in "\"'`":
+            q = c
+        elif c == "/" and i + 1 < n and text[i + 1] == "/" and (i == 0 or text[i - 1] not in "\\:"):
+            while i < n and text[i] != "\n":
+                out[i] = " "
+                i += 1
+            continue
+        elif c == "/" and i + 1 < n and text[i + 1] == "*":
+            end = text.find("*/", i + 2)
+            end = n if end < 0 else end + 2
+            for k in range(i, end):
+                if text[k] != "\n":
+                    out[k] = " "
+            i = end
+            continue
+        i += 1
+    return "".join(out)
+
+
 def _split_args(s: str) -> list:
     out, depth, q, cur = [], 0, None, []
     for c in s:
@@ -121,9 +152,13 @@ def _express(path: str, text: str) -> list:
         r"new\s+(?:Router|Hono|Koa|KoaRouter)\s*\(|[Ff]astify\s*\(|require\(['\"]fastify['\"]\)\s*\()", text))
     if re.search(r"\b(express|fastify|koa|hono|restify)\b", text):
         recv |= {"app", "router", "fastify", "server"}
+    # A routes module is often handed its router as an argument and never names the framework.
+    # `app` and `router` registering a path with a handler are accepted by name.
+    recv |= set(re.findall(rf"\b(app|router)\.(?:{VERBS}|all|use|route)\(\s*['\"`]/", text))
     if not recv:
         return []
     uses, mounts = [], {}  # (receiver, names, position, path prefix) ; child -> (parent, prefix, position)
+    served_at = []          # (receiver, path, start, end, serving call): mounts that serve content
     for m in re.finditer(r"\b([\w$]+)\.use\(", text):
         if m.group(1) not in recv:
             continue
@@ -131,15 +166,26 @@ def _express(path: str, text: str) -> list:
         prefix = ""
         if args and re.fullmatch(r"(['\"`])/[^'\"`]*\1", args[0]):
             prefix, args = args[0][1:-1], args[1:]
-        for a in args:
+        served = bool(prefix and args and SERVES.match(args[-1]))
+        for a in (args[:-1] if served else args):
             if a in recv and prefix:
                 mounts[a] = (m.group(1), prefix, m.start())
             else:
                 uses.append((m.group(1), _names(a) | _calls(a), m.start(), prefix))
+        if served:
+            # `app.use('/files', serveIndex(...))` answers requests: it is an endpoint, not only a guard
+            served_at.append((m.group(1), prefix, m.start(), _match(text, m.end() - 1, "(", ")"), args[-1]))
     out = []
+    for r, p, start, end, how in served_at:
+        depends = set()
+        for u_r, names, pos, pfx in uses:
+            if u_r == r and pos < start and (not pfx or p.startswith(pfx)):
+                depends |= names
+        out.append(_route("ANY", p, "anonymous", _line(text, start), "express", set(), depends, _calls(how),
+                          text[start:end]))
     for m in re.finditer(rf"\b([\w$]+)\.({VERBS}|all)\(\s*(['\"`])(/[^'\"`]*)\3", text):
         r = m.group(1)
-        if r not in recv:
+        if r not in recv or "${" in m.group(4):     # a path built at run time is reported by unresolved()
             continue
         paren = text.index("(", m.start())
         end = _match(text, paren, "(", ")")
@@ -167,6 +213,32 @@ def _express(path: str, text: str) -> list:
         out.append(_route(method, p, handler, _line(text, m.start()), "express", set(), depends, calls,
                           text[m.start():end]))
     return out
+
+
+SERVES = re.compile(r"(?:[\w$]+\.)*(?:static|(?:serve|send|download)(?:[A-Z_][\w$]*)?)\s*\(")
+_INLINE = r"(?:async\s+)?(?:function\s*\w*\s*)?\(\s*_?(?:req|request|ctx)\b[^)]*\)"
+
+
+def _express_unresolved(text: str) -> list:
+    """Route registrations this extractor can see but cannot model. Each one is a reason the file's
+    endpoints are not fully known, so the file is reported as a coverage gap instead of passing as read."""
+    known = set(re.findall(
+        r"\b(?:const|let|var)\s+([\w$]+)\s*=\s*(?:await\s+)?(?:express\s*\(|express\.Router\s*\(|Router\s*\(|"
+        r"new\s+(?:Router|Hono|Koa|KoaRouter)\s*\(|[Ff]astify\s*\(|require\(['\"]fastify['\"]\)\s*\()", text))
+    if re.search(r"\b(express|fastify|koa|hono|restify)\b", text):
+        known |= {"app", "router", "fastify", "server"}
+    known |= {"app", "router"}
+    out = set()
+    for m in re.finditer(rf"\b([\w$]+)\.(?:{VERBS}|all)\(\s*(['\"`])(/[^'\"`]*)\2", text):
+        r, p = m.group(1), m.group(3)
+        if r in known and "${" in p:
+            out.add("Express route paths built at run time")
+        elif r not in known:
+            paren = text.index("(", m.start())
+            args = _split_args(text[paren + 1:_match(text, paren, "(", ")")])[1:]
+            if args and re.match(_INLINE, args[-1]):
+                out.add(f"Express-style routes on `{r}` (not a recognised router)")
+    return sorted(out)
 
 
 def _nextjs(path: str, text: str) -> list:
@@ -376,10 +448,13 @@ EXTRACTORS = {".js": [_express, _nextjs], ".mjs": [_express], ".cjs": [_express]
 
 
 def extract(path: str, text: str) -> dict:
+    ext = os.path.splitext(path)[1]
+    text = strip_comments(text)
     routes = []
-    for fn in EXTRACTORS.get(os.path.splitext(path)[1], []):
+    for fn in EXTRACTORS.get(ext, []):
         routes += fn(path, text)
-    return {"routes": routes}
+    unresolved = _express_unresolved(text) if ext in (".js", ".mjs", ".cjs", ".ts") else []
+    return {"routes": routes, "unresolved": unresolved}
 
 
 # ------------------------------------------------------------------ OpenAPI
@@ -394,6 +469,13 @@ def openapi(path: str, text: str) -> dict:
     if not isinstance(doc, dict) or not isinstance(doc.get("paths"), dict):
         raise ValueError("not an OpenAPI document (no `paths`)")
     default = doc.get("security")
+    # Every server URL that shares one path prefix puts the whole API under it (`/b2b/v2/orders`).
+    bases = {re.sub(r"^[a-z][\w+.-]*://[^/]*", "", str(sv.get("url") or "")).rstrip("/")
+             for sv in doc.get("servers") or [] if isinstance(sv, dict)}
+    if not bases and isinstance(doc.get("basePath"), str):                      # Swagger 2
+        bases = {doc["basePath"].rstrip("/")}
+    base = bases.pop() if len(bases) == 1 else ""
+    base = base if base.startswith("/") and "{" not in base else ""
     routes = []
     for p, item in doc["paths"].items():
         for method, op in (item or {}).items():
@@ -401,8 +483,11 @@ def openapi(path: str, text: str) -> dict:
                 continue
             sec = op.get("security", default) or []
             schemes = {k for req in sec if isinstance(req, dict) for k in req}
-            r = _route(method, p, op.get("operationId") or "operation", 1, "openapi", set(), schemes, set(),
-                       f"{method}{p}{sorted(schemes)}{sorted((op.get('requestBody') or {}))}")
+            r = _route(method, base + p, op.get("operationId") or "operation", 1, "openapi", set(), schemes,
+                       set(), f"{method}{p}{sorted(schemes)}{sorted((op.get('requestBody') or {}))}")
             r["declared_only"] = True
+            controller = op.get("x-openapi-router-controller") or item.get("x-openapi-router-controller")
+            if controller and op.get("operationId") and "." not in str(op["operationId"]):
+                r["handler"] = f"{controller}.{op['operationId']}"
             routes.append(r)
     return {"routes": routes}

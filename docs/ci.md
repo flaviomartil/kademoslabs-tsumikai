@@ -90,7 +90,7 @@ jobs:
     steps:
       - checkout
       - run: git fetch origin main
-      - run: python -m pip install -r requirements.txt "git+https://github.com/kademoslabs/tsumikai.git@<tag-or-commit>"
+      - run: python -m pip install -r requirements.txt "tsumikai==<version>"
       - run:
           name: Tests
           command: |
@@ -133,7 +133,7 @@ threat-model:
   rules: [{if: $CI_PIPELINE_SOURCE == "merge_request_event"}]
   variables: {GIT_DEPTH: "0"}
   script:
-    - pip install "git+https://github.com/kademoslabs/tsumikai.git@<tag-or-commit>"
+    - pip install "tsumikai==<version>"
     - tests=0; pytest --junitxml=junit.xml || tests=$?
     - gate=0; tsumikai check --junit junit.xml --report tsumikai-report.md --json tsumikai-decision.json || gate=$?
     - if [ "$gate" -ne 0 ]; then exit "$gate"; fi
@@ -149,7 +149,7 @@ threat-model:
 steps:
   - checkout: self
     fetchDepth: 0
-  - script: pip install "git+https://github.com/kademoslabs/tsumikai.git@<tag-or-commit>" && pytest --junitxml=junit.xml
+  - script: pip install "tsumikai==<version>" && pytest --junitxml=junit.xml
     continueOnError: true
   - script: tsumikai check --junit junit.xml --report $(Build.ArtifactStagingDirectory)/tsumikai-report.md
 ```
@@ -164,7 +164,7 @@ stage('Threat model') {
   steps {
     sh 'git fetch origin "$CHANGE_TARGET"'
     sh '''
-      pip install "git+https://github.com/kademoslabs/tsumikai.git@<tag-or-commit>"
+      pip install "tsumikai==<version>"
       tests=0; pytest --junitxml=junit.xml || tests=$?
       gate=0; tsumikai check --junit junit.xml --report tsumikai-report.md || gate=$?
       if [ "$gate" -ne 0 ]; then exit "$gate"; fi

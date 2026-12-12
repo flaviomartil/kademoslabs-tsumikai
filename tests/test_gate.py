@@ -488,6 +488,110 @@ axios.get('/api/other', {});
     assert "auditLog" in r["DELETE /admin/tenants/{id}"]["calls"]
 
 
+def test_commented_out_routes_and_guards_are_not_read_as_code():
+    from tsumikai.extract_lex import strip_comments
+    src = """
+const express = require('express'); const app = express();
+// app.put('/api/products/:id', isAuthorized())
+/* app.delete('/api/products/:id', denyAll())
+   app.use(requireAuth) */
+app.get('/api/products', (req, res) => res.json([]))   // app.use(lateGuard)
+const docs = 'http://example.test//not-a-comment'
+"""
+    r = routes_of("server.ts", src)
+    assert set(r) == {"GET /api/products"}                       # a disabled guard is not a control
+    assert not {"requireAuth", "lateGuard"} & set(r["GET /api/products"]["depends"])
+    stripped = strip_comments(src)
+    assert len(stripped) == len(src) and stripped.count("\n") == src.count("\n")   # offsets and lines kept
+    assert "//not-a-comment" in stripped
+    go = routes_of("main.go", 'package main\nfunc main() {\n\tr := gin.Default()\n'
+                              '\t// r.GET("/old", AuthRequired(), old)\n\tr.GET("/new", handler)\n}\n')
+    assert set(go) == {"GET /new"}
+
+
+def test_routes_module_that_is_handed_its_router_is_extracted():
+    # No mention of the framework anywhere: `app` arrives as an argument.
+    r = routes_of("app/routes/index.js", """
+const index = (app, db) => {
+    app.get("/benefits", isLoggedIn, benefitsHandler.displayBenefits);
+    app.get("/allocations/:userId", isLoggedIn, allocationsHandler.displayAllocations);
+    app.post("/login", sessionHandler.handleLoginRequest);
+};
+module.exports = index;
+""")
+    assert set(r) == {"GET /benefits", "GET /allocations/{userId}", "POST /login"}
+    assert "isLoggedIn" in r["GET /benefits"]["depends"] and "isLoggedIn" not in r["POST /login"]["depends"]
+
+
+def test_route_registrations_that_cannot_be_modelled_are_reported_not_skipped(pr):
+    from tsumikai.extract_lex import extract
+    unknown = extract("api.js", "module.exports = (api) => {\n  api.get('/users', (req, res) => res.json([]))\n}\n")
+    assert unknown["routes"] == [] and any("`api`" in u for u in unknown["unresolved"])
+    dynamic = extract("t.js", "const router = require('express').Router()\n"
+                              "for (const page of pages) { router.get(`/${page}`, (req, res) => res.render(page)) }\n")
+    assert dynamic["routes"] == [] and dynamic["unresolved"] == ["Express route paths built at run time"]
+    client = extract("client.js", "const users = await axios.get('/api/users', config)\nhttp.post('/x', body)\n")
+    assert client == {"routes": [], "unresolved": []}             # an HTTP client call is not a route
+    base, head = pr
+    (head / "web").mkdir()
+    (head / "web/api.js").write_text("module.exports = (api) => {\n  api.get('/users', (req, res) => res.json([]))\n}\n")
+    out = check(base, head)
+    gap = next(g for g in out["coverage"]["gaps"] if g["where"] == "web/api.js")
+    assert out["verdict"] == "amber" and "not a recognised router" in gap["reason"]
+
+
+def test_a_mount_that_serves_content_is_an_endpoint():
+    r = routes_of("server.ts", """
+const express = require('express'); const app = express();
+app.use('/ftp', serveIndexMiddleware, serveIndex('ftp', { icons: true }))
+app.use('/private', requireAuth)
+app.use('/private/files', express.static('files'))
+app.use('/support/logs/:file', serveLogFiles())
+app.use('/solve', verify.serverSideChallenges())
+app.use(express.static('public'))
+""")
+    assert set(r) == {"ANY /ftp", "ANY /private/files", "ANY /support/logs/{file}"}
+    assert "requireAuth" in r["ANY /private/files"]["depends"]      # the earlier guard on the prefix applies
+    assert "requireAuth" not in r["ANY /ftp"]["depends"]
+
+
+def test_openapi_server_base_path_is_part_of_every_operation():
+    from tsumikai.extract_lex import openapi
+    ops = lambda text: {f"{r['method']} {r['path']}" for r in openapi("openapi.yaml", text)["routes"]}
+    paths = "paths:\n  /orders:\n    post: {operationId: createOrder}\n"
+    assert ops("openapi: 3.0.0\nservers:\n  - url: /b2b/v2\n" + paths) == {"POST /b2b/v2/orders"}
+    assert ops("openapi: 3.0.0\nservers:\n  - url: https://api.example.test/v1/\n" + paths) == {"POST /v1/orders"}
+    assert ops("swagger: '2.0'\nbasePath: /api\n" + paths) == {"POST /api/orders"}
+    assert ops("openapi: 3.0.0\nservers:\n  - url: https://api.example.test\n" + paths) == {"POST /orders"}
+    # servers that disagree about the prefix leave the declared paths as they are
+    assert ops("openapi: 3.0.0\nservers:\n  - url: /v1\n  - url: /v2\n" + paths) == {"POST /orders"}
+
+
+def test_openapi_operation_is_linked_to_the_python_handler_it_names(tmp_path):
+    (tmp_path / ".tsumikai").mkdir()
+    (tmp_path / ".tsumikai/model.yaml").write_text(
+        "version: 1\nservice: {name: api, owners: ['@t'], exposure: internet}\n"
+        "conventions:\n  authentication: {markers: [token_validator]}\n")
+    (tmp_path / "openapi.yml").write_text(
+        "openapi: 3.0.0\npaths:\n  /me:\n    get: {operationId: api_views.users.me}\n"
+        "  /users/_debug:\n    get: {operationId: api_views.users.debug}\n"
+        "  /books:\n    get: {operationId: api_views.books.missing}\n")
+    (tmp_path / "api_views").mkdir()
+    (tmp_path / "api_views/__init__.py").write_text("")
+    (tmp_path / "api_views/users.py").write_text(
+        "from flask import request\n\ndef token_validator(h):\n    return h\n\n"
+        "def me():\n    return token_validator(request.headers.get('Authorization'))\n\n"
+        "def debug():\n    return {'users': []}\n")
+    t = DirTree(str(tmp_path))
+    r = engine.run(t, None, engine.load_config(t, None, TODAY, None), head_sha="abc1234")
+    authn = {x["element_id"][6:]: x for x in r["threats"] if x["control_id"] == "CTL-AUTHN"}
+    assert authn["GET /me"]["status"] == "implemented"            # the check inside the handler is seen
+    assert authn["GET /users/_debug"]["status"] == "not_evidenced"
+    assert authn["GET /books"]["status"] == "not_evidenced"       # names no function: still declared-only
+    assert r["contract"]["correlated"] == ["route:GET /me", "route:GET /users/_debug"]
+    assert r["contract"]["unimplemented"] == ["route:GET /books"]
+
+
 @pytest.mark.parametrize("path,src,route,marker", [
     ("x.controller.ts", "@UseGuards(JwtAuthGuard)\n@Controller('exports')\nexport class C {\n  @Get(':id')\n  @UseGuards(TenantGuard)\n  one(@Param('id') id: string) { return 1; }\n}", "GET /exports/{id}", "TenantGuard"),
     ("A.java", '@RestController\n@RequestMapping("/api")\npublic class A {\n  @DeleteMapping("/t/{id}")\n  @PreAuthorize("hasRole(\'ADMIN\')")\n  public void del(@PathVariable Long id) { audit.record(id); }\n}', "DELETE /api/t/{id}", "PreAuthorize"),

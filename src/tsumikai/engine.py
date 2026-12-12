@@ -81,7 +81,8 @@ def _extract(kind: str, path: str, text: str):
         if kind == "tf":
             return "ok", extract_iac.tf_resources(path, text)
         if kind == "lex":
-            return "ok", {**extract_lex.extract(path, text), "unsupported": detect.unsupported(path, text)}
+            data = extract_lex.extract(path, text)
+            return "ok", {**data, "unsupported": sorted(set(detect.unsupported(path, text)) | set(data["unresolved"]))}
         if kind == "openapi":
             return "ok", extract_lex.openapi(path, text)
         return "ok", extract_iac.workflow(path, text)
@@ -219,6 +220,20 @@ def analyse(tree, cfg: Config, junit: Junit | None, assume_tests_pass: bool, pla
         else:
             eid = f"workflow:{path}"
             a.elements[eid] = Element(eid, "workflow", path, path, 1, data["digest"], data)
+    # An operationId that names a Python function (`api.users.get_user`, as connexion routes them) ties
+    # the declared operation to its implementation, so the handler is read like any other route.
+    for cpath, r in contract:
+        mod, _, fn = str(r.get("handler") or "").rpartition(".")
+        stem = mod.replace(".", "/")
+        hits = [f for f in pyfiles if stem and (f in (stem + ".py", stem + "/__init__.py")
+                                                 or f.endswith(("/" + stem + ".py", "/" + stem + "/__init__.py")))]
+        if len(hits) == 1 and fn in pyfiles[hits[0]].get("funcs", {}):
+            f = pyfiles[hits[0]]["funcs"][fn]
+            linked = {**{k: v for k, v in r.items() if k != "declared_only"}, "handler": fn, "router": "",
+                      "framework": "openapi-handler", "depends": sorted(set(r["depends"]) | set(f["depends"])),
+                      "calls": list(f["calls"]),
+                      "digest": hashlib.sha256((r["digest"] + f["digest"]).encode()).hexdigest()[:16]}
+            pyfiles[hits[0]] = {**pyfiles[hits[0]], "routes": pyfiles[hits[0]]["routes"] + [linked]}
     # code first: a route found only in an API contract is kept, but marked declared-only
     code = _link_python(pyfiles, a.notes) + routes
     for path, r in code + contract:
@@ -595,7 +610,7 @@ def run(head, base, cfg: Config, *, head_sha: str = "", junit_paths: list | None
                          "clears": "Fix the file so it parses."})
         elif p in H.unsupported:
             fw = ", ".join(H.unsupported[p])
-            gaps.append({"where": p, "reason": f"uses {fw}, whose routing tsumikai does not extract: the file "
+            gaps.append({"where": p, "reason": f"uses {fw}, which tsumikai does not extract: the file "
                          "was read without error, but the endpoints it defines or serves are not modelled",
                          "clears": "Describe the API with an OpenAPI document so its operations are modelled; "
                          "or a designated reviewer looks at the change and the pipeline passes --reviewed-by; or "
@@ -724,8 +739,9 @@ def run(head, base, cfg: Config, *, head_sha: str = "", junit_paths: list | None
     for fw, els in sorted(by_fw.items()):
         if fw == "openapi":
             continue
-        deep = fw in ("fastapi", "flask")
-        caps.append({"component": f"{fw} routes", "state": "supported" if deep else "partial",
+        deep = fw in ("fastapi", "flask", "openapi-handler")
+        label = "OpenAPI operations linked to Python handlers" if fw == "openapi-handler" else f"{fw} routes"
+        caps.append({"component": label, "state": "supported" if deep else "partial",
                      "reason": f"{len(els)} operation(s) resolved" + ("" if deep else
                                "; one file at a time, so mounts and guards in other files are not seen")})
     if H.contract:

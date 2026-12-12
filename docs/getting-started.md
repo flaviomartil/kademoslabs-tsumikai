@@ -24,6 +24,9 @@ tsumikai --version
 tsumikai check --help
 ```
 
+`python -m pip install tsumikai` installs the same program from PyPI. The checkout is used here because
+the next step runs the example that ships in it.
+
 tsumikai has one dependency (PyYAML). Install the application's own test dependencies the way that
 project normally does. If versions conflict, keep a dedicated virtual environment for tsumikai.
 

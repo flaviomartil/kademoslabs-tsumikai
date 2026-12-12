@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "tsumikai"
 version = "0.1.0"
 description = "Continuous threat-model gate for CI/CD: Shostack's four questions, STRIDE, evidence-based green/amber/red."
-readme = "README.md"
+dynamic = ["readme"]
 license = {file = "LICENSE"}
 requires-python = ">=3.10"
 dependencies = ["PyYAML>=6"]

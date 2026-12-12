@@ -10,7 +10,7 @@ gap, never passed silently.
 | Stack | Method | What is read |
 |---|---|---|
 | **Python**: FastAPI, Flask | Syntax tree | Routes, decorators, dependencies. Router prefixes and dependencies applied in other files (`include_router`, `register_blueprint`), including a router mounted more than once. Each handler is followed three calls deep into the repository's own functions, so a control applied by a helper is seen, and a change to a helper marks every route that reaches it as changed. |
-| **JavaScript / TypeScript**: Express, Fastify, Koa-style routers, Next.js route files, NestJS | Patterns | Routes, middleware in registration order, router mounts and guards, calls in the handler body. Same file only. |
+| **JavaScript / TypeScript**: Express, Fastify, Koa-style routers, Next.js route files, NestJS | Patterns | Routes, middleware in registration order, router mounts and guards, mounts that serve content (`app.use('/files', express.static(…))`), calls in the handler body. Same file only. |
 | **Go**: gin, echo, chi, fiber, gorilla, `net/http` | Patterns | Routes, groups, `Use` middleware in order, handler body. Same file only. |
 | **Java / Kotlin**: Spring MVC | Patterns | Mapping annotations, class-level prefix and annotations, parameter annotations, handler body. |
 | **C#**: ASP.NET controllers and minimal APIs | Patterns | Attributes, class-level route and attributes, chained `Require…` calls. |
@@ -63,6 +63,15 @@ A contract can be incomplete or out of date, so tsumikai compares it with the ro
 An operation missing from both is not seen. An OpenAPI document narrows the gap for an unsupported
 framework; it does not close it.
 
+Two details of how a contract is read:
+
+- **Server base path.** When every `servers` URL shares one path (`/b2b/v2`), or a Swagger 2 document sets
+  `basePath`, that prefix is part of each operation, so the contract matches the route in code.
+- **Handlers named by `operationId`.** When an `operationId` is the dotted path of a Python function in the
+  repository (`api_views.users.me`, as connexion routes them), or `x-openapi-router-controller` names the
+  module, the operation is tied to that function. It is then assessed from code like any other route,
+  including checks made inside the handler, and is no longer declared-only.
+
 ## Infrastructure and pipelines
 
 | Source | What is checked |
@@ -101,6 +110,15 @@ framework; it does not close it.
   Laravel middleware set in a controller constructor are not seen. The usual effect is a missing-evidence
   amber, cleared by a bound test or an assumption. Routes registered dynamically can be missed entirely,
   and so can a chi route registered through a chained `With(…).Get(…)`.
+- **Comments are not code.** `//` and `/* */` comments are removed before the pattern-based extractors
+  run, so a route or a guard that has been commented out is not counted.
+- **Express registrations that cannot be modelled are coverage gaps, not silence.** A route whose path is
+  built at run time (`` router.get(`/${page}`, …) ``), or routes registered on a receiver that is not a
+  recognised router, mark the file as not analysed. `app` and `router` are accepted by name, so a routes
+  module that is handed its router as an argument is read. Resources generated at run time by a library
+  (for example `finale-rest` or an admin framework) are still not seen at all.
+- **A mount that serves content is listed as an endpoint.** `app.use('/ftp', serveIndex(…))` is reported
+  as `ANY /ftp`, with the guards registered before it. A static mount with no path prefix is not listed.
   An OpenAPI document that lists them narrows that, as far as the document is complete.
   The [go-chi fixture](../examples/go-chi/README.md) records the expected and the extracted routes for a
   chi router split across files.
