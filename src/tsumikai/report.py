@@ -52,12 +52,27 @@ def architecture(r: dict) -> str:
         return "No components, data flows or trust boundaries are declared in the model."
     o = [f"{r['service']} @ {r['revision']}" + (f" vs {r['base']}" if r["base"] else " (full review)"), ""]
     o += [f"  {k:46} {v}" for k, v in architecture_lines(r)]
+    d = a.get("declared") or {}
+    if d.get("components"):
+        o += ["", "Declared components"]
+        o += [f"  {c['id']}   {c['type']}" + (f"   {', '.join(c['paths'])}" if c["paths"] else "")
+              for c in d["components"]]
+    if d.get("flows"):
+        o += ["", "Declared data flows"]
+        o += [f"  {f['id']}   {f['source']} -> {f['destination']}"
+              + (f"   carries {', '.join(f['data'])}" if f["data"] else "")
+              + (f"   crosses {', '.join(f['crosses'])}" if f["crosses"] else "")
+              + ("   (provisional)" if f["confidence"] == "provisional" else "") for f in d["flows"]]
+    if d.get("boundaries"):
+        o += ["", "Declared trust boundaries"]
+        o += [f"  {b['id']}   {', '.join(b['components']) or 'no components'}" for b in d["boundaries"]]
     for title, key in (("Directly modified components", "direct_components"),
                        ("Upstream dependencies", "upstream_components"),
                        ("Downstream dependencies", "downstream_components"),
                        ("Affected data flows", "flows_affected"),
                        ("Added data flows", "flows_added"),
                        ("Removed data flows", "flows_removed"),
+                       ("Data flows whose endpoint is no longer declared", "flows_detached"),
                        ("Affected trust boundaries", "boundaries_affected"),
                        ("Affected invariants", "invariants")):
         if a[key]:
@@ -97,8 +112,8 @@ def impact_lines(r: dict) -> list:
             ("Controls that apply to what changed", i["controls_required"]),
             ("… proven by a passing bound test", i["controls_verified"]),
             ("… seen in code or owner-confirmed", i["controls_observed"]),
-             ("… outstanding (hold this change)", i["controls_outstanding"]),
-             ("… accepted, below threshold or existing debt", i["controls_accepted_or_debt"])]
+            ("… outstanding (hold this change)", i["controls_outstanding"]),
+            ("… accepted, below threshold or existing debt", i["controls_accepted_or_debt"])]
     if i.get("architecture"):
         a = i["architecture"]
         rows += [("Components changed directly", len(a["direct_components"])),
@@ -272,6 +287,7 @@ def markdown(r: dict) -> str:
                            ("Downstream dependencies", "downstream_components"),
                            ("Affected data flows", "flows_affected"),
                            ("Removed data flows", "flows_removed"),
+                           ("Data flows whose endpoint is no longer declared", "flows_detached"),
                            ("Affected trust boundaries", "boundaries_affected"),
                            ("Affected invariants", "invariants")):
             if a[key]:
@@ -454,7 +470,8 @@ def console(r: dict) -> str:
                  f"through code they call; controls: {i['controls_required']} apply, {i['controls_verified']} "
                  f"proven, {i['controls_outstanding']} outstanding")
     a = r.get("architecture")
-    if a:
+    if a and any(a[k] for k in ("direct_components", "indirect_components", "flows_affected", "flows_removed",
+                                "boundaries_affected", "invariants", "cycles", "unmapped_files")):
         o.append(f"  architecture: {len(a['direct_components'])} component(s) changed directly"
                  + (f" ({', '.join(a['direct_components'])})" if a["direct_components"] else "")
                  + f", {len(a['indirect_components'])} affected indirectly; flows: "

@@ -1694,3 +1694,87 @@ def test_architecture_existing_applies_to_only_model_still_works(pr):
     assert "INV-TENANT-001" in r["impact"]["invariants_affected"]
     assert item(r, "Invariant INV-TENANT-001")["level"] == "review"
     assert r["verdict"] == "amber"
+
+
+def arch_rules(r):
+    return sorted(g["rule"] for g in r["gate_items"] if g["rule"].startswith("ARCH-"))
+
+
+def test_architecture_flow_crossing_a_trust_boundary_gets_the_caller_check(pr):
+    base, head = with_arch(pr)
+    (head / "app/worker.py").write_text("def run_once():\n    return 1\n")
+    r = check(base, head)
+    crossing = r["stride"]["flow:export-processing"]  # queue (outside) -> worker (inside platform-data)
+    assert any(row["rule"] == "ARCH-BOUNDARY-CALLER" for row in crossing)
+    assert "crosses platform-data" in crossing[0]["reason"]
+    inside = r["stride"]["flow:export-persistence"]  # worker -> storage, both inside platform-data
+    assert not any(row["rule"] == "ARCH-BOUNDARY-CALLER" for row in inside)
+    assert "crosses" not in inside[0]["reason"]
+
+
+def test_architecture_removed_component_is_reviewed_and_its_flows_count_as_removed(pr):
+    base, head = with_arch(pr)
+    m = head / ".tsumikai/model.yaml"
+    text = m.read_text().replace('  - {id: export-storage, type: data_store, paths: ["app/repo.py"]}\n', "")
+    assert text != m.read_text()
+    m.write_text(text)
+    r = check(base, head)
+    a = arch(r)
+    assert a["components_removed"] == ["export-storage"] and a["flows_detached"] == ["export-persistence"]
+    assert r["verdict"] == "amber"
+    assert arch_rules(r) == ["ARCH-COMPONENT-REMOVED", "ARCH-FLOW-REMOVED"]
+    assert "--reviewed-by" in item(r, "Component `export-storage` was removed")["clears"]
+    assert item(r, "Data flow `export-persistence` no longer resolves")
+    assert "endpoint is no longer declared" in report.markdown(r)
+    assert check(base, head, reviewed_by="@acme/appsec")["verdict"] == "green"
+
+
+@pytest.mark.parametrize("old, new", [
+    ("{id: exports-api, type: service", "{id: exports-api, type: external"),
+    ('{id: export-worker, type: worker, paths: ["app/worker.py"]}', "{id: export-worker, type: worker}"),
+])
+def test_architecture_changed_component_type_or_paths_is_reviewed(pr, old, new):
+    base, head = with_arch(pr)
+    m = head / ".tsumikai/model.yaml"
+    assert old in m.read_text()
+    m.write_text(m.read_text().replace(old, new))
+    r = check(base, head)
+    assert r["verdict"] == "amber" and arch_rules(r) == ["ARCH-COMPONENT-CHANGED"]
+    assert check(base, head, reviewed_by="@acme/appsec")["verdict"] == "green"
+
+
+def test_architecture_added_component_alone_is_not_held(pr):
+    base, head = with_arch(pr)
+    m = head / ".tsumikai/model.yaml"
+    m.write_text(m.read_text().replace("flows:\n", "  - {id: partner, type: external}\nflows:\n", 1))
+    r = check(base, head)
+    assert arch(r)["components_added"] == ["partner"] and not arch_rules(r)
+
+
+def test_architecture_deleted_model_counts_as_removing_what_it_declared(pr):
+    base, head = with_arch(pr)
+    (head / ".tsumikai/model.yaml").unlink()
+    r = check(base, head)
+    assert r["verdict"] == "amber"
+    assert {"ARCH-FLOW-REMOVED", "ARCH-COMPONENT-REMOVED", "ARCH-BOUNDARY-CHANGED"} <= set(arch_rules(r))
+    assert any("is deleted in this revision" in n for n in r["notes"])
+
+
+def test_architecture_test_files_are_not_unmapped_and_quiet_changes_add_no_console_line(pr):
+    base, head = with_arch(pr)
+    (head / "tests/test_extra.py").write_text("def test_x():\n    assert True\n")
+    r = check(base, head)
+    assert arch(r)["unmapped_files"] == []
+    assert "architecture:" not in report.console(r)
+    (head / "app/extra.py").write_text("def helper():\n    return 1\n")
+    r = check(base, head)
+    assert arch(r)["unmapped_files"] == ["app/extra.py"]
+    assert "architecture:" in report.console(r)
+
+
+def test_architecture_command_lists_the_declared_graph(pr):
+    base, head = with_arch(pr)
+    text = report.architecture(check(base, head))
+    assert "Declared components" in text and "export-queue   queue" in text
+    assert "export-processing   export-queue -> export-worker   crosses platform-data" in text
+    assert "tenant-edge   admin-api, exports-api" in text

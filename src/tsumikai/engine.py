@@ -740,6 +740,11 @@ def run(head, base, cfg: Config, *, head_sha: str = "", junit_paths: list | None
     arch_out, arch_entries, arch_stride = None, [], {}
     mp = f"{DIR}/model.yaml"
     head_model = cfg.model
+    if head is not None and base is not None and mp in base.files() and mp not in head.files():
+        # Deleting the model removes every declaration in it, exactly as emptying the file does.
+        head_model = {}
+        notes.append(f"{mp} is deleted in this revision; the reviewed model still applies, and the "
+                     "architecture it declared is treated as removed.")
     if head is not None and mp in head.files():
         text = head.read(mp)
         if text != (base.read(mp) if base is not None and mp in base.files() else None):
@@ -765,7 +770,7 @@ def run(head, base, cfg: Config, *, head_sha: str = "", junit_paths: list | None
         # "changed", so listing every component as directly modified would be noise.
         arch_changed = changed if base is not None else []
         arch_out = architecture.analyse_change(base_graph, head_graph, arch_changed,
-                                               [p for p in arch_changed if kind_of(p)])
+                                               [p for p in arch_changed if kind_of(p) and not is_test(p)])
         inv_ids = {eid[10:] for eid in diff if eid.startswith("invariant:")}
         for inv in architecture._ids(cfg.model.get("invariants")):
             comps, flows = architecture.invariant_ids(cfg.model, inv, base_graph)
@@ -813,6 +818,28 @@ def run(head, base, cfg: Config, *, head_sha: str = "", junit_paths: list | None
                       "components; confirm the new hand-off and what it carries.",
                       f"A designated reviewer looks at the new flow `{fid}` in {mp} and the pipeline passes "
                       "--reviewed-by; or remove the flow and re-run.")
+        for cid in arch_out["components_removed"]:
+            arch_item("ARCH-COMPONENT-REMOVED", f"component:{cid}",
+                      f"Component `{cid}` was removed",
+                      "Removing a declared component takes it, its files and every flow that ends on it "
+                      "out of the graph, so later changes there no longer re-open the invariants it carried.",
+                      f"A designated reviewer confirms the removal of `{cid}` and the pipeline passes "
+                      "--reviewed-by; or restore the component and re-run.")
+        for row in arch_out["components_changed"]:
+            arch_item("ARCH-COMPONENT-CHANGED", f"component:{row['id']}",
+                      f"Component `{row['id']}` changed: {', '.join(row['changes'][:4])}",
+                      "Changing a component's type or the paths it owns changes what it is trusted as and "
+                      "which file changes are attributed to it.",
+                      f"A designated reviewer looks at the new definition of `{row['id']}` in {mp} and the "
+                      "pipeline passes --reviewed-by; or restore the previous definition and re-run.")
+        for fid in arch_out["flows_detached"]:
+            flow = base_graph.flows.get(fid) or {}
+            arch_item("ARCH-FLOW-REMOVED", f"flow:{fid}",
+                      f"Data flow `{fid}` no longer resolves: {flow.get('source')} -> {flow.get('destination')}",
+                      "The flow is still declared but one of its endpoint components is not, so it has "
+                      "dropped out of the graph as if it had been removed.",
+                      f"A designated reviewer confirms that `{fid}` should leave the graph and the pipeline "
+                      "passes --reviewed-by; or restore its endpoint component and re-run.")
         for fid in arch_out["flows_removed"]:
             flow = base_graph.flows.get(fid) or {}
             arch_item("ARCH-FLOW-REMOVED", f"flow:{fid}",
@@ -859,7 +886,8 @@ def run(head, base, cfg: Config, *, head_sha: str = "", junit_paths: list | None
         # questions a reviewer must answer, not claims that a control failed.
         for fid in arch_out["flows_affected"]:
             flow = head_graph.flows.get(fid) or base_graph.flows.get(fid) or {}
-            crossed = arch_out["boundaries_crossed"].get(fid) or []
+            # boundaries_crossed is keyed by boundary id; find the boundaries this flow crosses
+            crossed = sorted(bid for bid, fids in arch_out["boundaries_crossed"].items() if fid in fids)
             data = ", ".join(str(d) for d in architecture._ids(flow.get("data"))) or "unspecified data"
             rows = [
                 {"category": "Information disclosure", "rule": "ARCH-DATA-IN-TRANSIT", "applicable": True,

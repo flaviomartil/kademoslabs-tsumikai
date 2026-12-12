@@ -91,6 +91,26 @@ class Graph:
                 hits.add(cid)
         return hits
 
+    def resolved(self, flow_id: str) -> bool:
+        """A flow takes part in the graph only when both of its endpoints are declared components."""
+        flow = self.flows.get(str(flow_id)) or {}
+        return (str(flow.get("source") or "") in self.components
+                and str(flow.get("destination") or "") in self.components)
+
+    def describe(self) -> dict:
+        """The declared graph itself, for a reader who wants to see it rather than a change to it."""
+        return {
+            "components": [{"id": cid, "type": str(c.get("type") or "service"),
+                            "paths": [str(g) for g in _ids(c.get("paths"))]}
+                           for cid, c in sorted(self.components.items())],
+            "flows": [{"id": fid, "source": str(f.get("source") or ""),
+                       "destination": str(f.get("destination") or ""),
+                       "data": [str(d) for d in _ids(f.get("data"))], "confidence": confidence(f),
+                       "crosses": self.crossing(fid)} for fid, f in sorted(self.flows.items())],
+            "boundaries": [{"id": bid, "components": sorted(str(c) for c in _ids(b.get("components")))}
+                           for bid, b in sorted(self.boundaries.items())],
+        }
+
     def edges(self, cid: str, direction: str) -> list:
         return self.forward.get(cid, []) if direction == "downstream" else self.reverse.get(cid, [])
 
@@ -195,10 +215,14 @@ def diff(base: Graph, head: Graph) -> dict:
 def analyse_change(base: Graph, head: Graph, changed_paths, source_paths=None) -> dict:
     """Security impact of an architecture change plus the dependencies of what changed."""
     changes = diff(base, head)
+    # A flow that is still declared but whose endpoint component is gone has left the graph
+    # just as surely as a deleted one; report it rather than let it drop out silently.
+    changes["flows_detached"] = sorted(fid for fid in set(base.flows) & set(head.flows)
+                                       if base.resolved(fid) and not head.resolved(fid))
     source_paths = list(source_paths or [])
     matched = base.matching(changed_paths) | head.matching(changed_paths)
     touched_flows = set()
-    for label in ("flows_added", "flows_removed"):
+    for label in ("flows_added", "flows_removed", "flows_detached"):
         for fid in changes[label]:
             touched_flows.add(fid)
     for row in changes["flows_changed"]:
@@ -290,5 +314,5 @@ def analyse_change(base: Graph, head: Graph, changed_paths, source_paths=None) -
         "boundaries_crossed": {bid: sorted({fid for fid in flows_affected if bid in head.crossing(fid)
                                             or bid in base.crossing(fid)}) for bid in boundaries},
         "unresolved_assumptions": unresolved, "cycles": cycles,
-        "unmapped_files": unmapped, **changes,
+        "unmapped_files": unmapped, "declared": head.describe(), **changes,
     }

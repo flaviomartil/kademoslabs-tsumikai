@@ -63,7 +63,8 @@ trust_boundaries:
 | Direct impact | A component is directly affected when a changed file matches one of its path globs, when its declaration changed, or when it is an endpoint of a changed flow or a member of a changed boundary. |
 | Indirect impact | Tsumikai walks upstream (who reaches it) and downstream (what it reaches) through flows, recording the shortest path of flow ids. A visited set means cycles terminate and are reported once. |
 | Added or removed relationships | Added and removed flows and changed flow endpoints are listed and held for review; their endpoints remain in scope for this change. A designated reviewer clears these items (`--reviewed-by`, as with coverage gaps). |
-| Coverage | Changed source files that match no component are listed under incomplete architectural coverage. Components without `paths`, such as queues, still take part in flows. |
+| Removed or changed components | A removed component, or one whose `type` or `paths` changed, is held for review in the same way. A flow that is still declared but whose endpoint component is gone is treated as a removed flow. Deleting `model.yaml` counts as removing everything it declared. An added component on its own is listed and not held. |
+| Coverage | Changed source files that match no component are listed under incomplete architectural coverage. Test files are not counted. Components without `paths`, such as queues, still take part in flows. |
 
 ## Complete example
 
@@ -130,11 +131,14 @@ listed and held for review, and both of its endpoints stay in scope.
 
 `tsumikai check --format markdown` adds a "Cross-component architecture" section with counts, direct
 and indirect components, affected flows and boundaries, invariants, controls requiring reassessment,
-unresolved assumptions, cycles and unmapped files. Console output carries a one-line summary. The
+unresolved assumptions, cycles and unmapped files. Console output carries a one-line summary when the
+change touches the architecture. The
 machine-readable decision has `architecture` at the top level and `impact.architecture` when a base
 was supplied. `tsumikai impact --format json` prints the same impact object, and `tsumikai architecture`
-prints the architecture summary. Added, removed and changed flows and trust boundaries appear in
-`gate_items` as review items with `ARCH-` rule ids; a designated reviewer clears them (`--reviewed-by`).
+prints the architecture summary followed by the declared components, flows (with the boundaries each
+crosses) and trust boundaries. Added, removed and changed flows and trust boundaries, and removed and
+changed components, appear in `gate_items` as review items with `ARCH-` rule ids; a designated reviewer
+clears them (`--reviewed-by`).
 
 Run `tsumikai validate` after editing these keys: it reports unknown fields, duplicate ids, unknown
 component types (a warning), invalid references and contradictions between provenance and confidence.
