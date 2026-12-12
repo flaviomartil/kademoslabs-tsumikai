@@ -587,8 +587,9 @@ def run(head, base, cfg: Config, *, head_sha: str = "", junit_paths: list | None
                      f"{a_.get('review_by')} and no longer counts as evidence. {a_.get('confirmed_by') or 'Its owner'} "
                      f"must re-confirm it and move the date in {DIR}/model.yaml.")
     if reviewed_by:
-        notes.append(f"Reviewer attestation supplied by the pipeline: {reviewed_by}. It clears coverage gaps "
-                     "and hypotheses only; it never substitutes for test evidence or an exception.")
+        notes.append(f"Reviewer attestation supplied by the pipeline: {reviewed_by}. It clears coverage gaps, "
+                     "removed guard registrations and hypotheses only; it never substitutes for test evidence or "
+                     "an exception.")
 
     # ---- Q1: what are we working on? the model diff -----------------------
     diff = {}
@@ -726,6 +727,27 @@ def run(head, base, cfg: Config, *, head_sha: str = "", junit_paths: list | None
         if cfg.policy["gate"]["coverage_gaps"] == "review" and not g["reviewed_by"]:
             gate_items.append({"level": "review", "fingerprint": "", "title": f"Coverage gap: {g['where']}",
                                "reason": g["reason"], "clears": g["clears"]})
+
+    # A registration that carried only control markers (`app.put('/x', isAuthorized())`) guards a route
+    # served elsewhere, for example one a library generates at run time. Deleting it removes the check
+    # and leaves the route, so it is not judged as a route removal.
+    markers = sorted({m for c in (cfg.model.get("conventions") or {}).values() for m in (c or {}).get("markers") or []})
+    for eid in removed:
+        el = B.elements[eid]
+        args = el.props.get("registers_only") or []
+        hits = [rules._marker_hit(set(a), markers) for a in args]
+        if not args or not all(hits):
+            continue
+        lost = ", ".join(sorted(set(hits)))
+        if reviewed_by:
+            notes.append(f"{el.file} no longer registers {lost} on {el.name}; reviewed by {reviewed_by}.")
+            continue
+        gate_items.append({
+            "level": "review", "fingerprint": "", "title": f"Control removed from {el.name}",
+            "reason": f"{el.file} no longer registers {lost} on this route. The registration named no handler, "
+                      "so the route is served elsewhere and stays reachable without the check",
+            "clears": "Restore the registration; or a designated reviewer confirms the route is gone or "
+                      "protected another way and the pipeline passes --reviewed-by."})
 
     levels = {g["level"] for g in gate_items}
     verdict = "red" if "block" in levels else "amber" if "review" in levels else "green"

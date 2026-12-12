@@ -117,6 +117,12 @@ Two details of how a contract is read:
   recognised router, mark the file as not analysed. `app` and `router` are accepted by name, so a routes
   module that is handed its router as an argument is read. Resources generated at run time by a library
   (for example `finale-rest` or an admin framework) are still not seen at all.
+- **A guard registered on a route that is served elsewhere is tracked.** `app.put('/api/items/:id', isAuthorized())`
+  names no handler: it guards a route that something else serves, often one generated at run time. When
+  every argument is one of the model's control markers and a change removes the line, the result is amber
+  ("Control removed from PUT /api/items/{id}"), not a route removal. A path guard registered with
+  `app.use('/prefix', guard)` is only tracked through the routes it covers in the same file, so removing
+  one that covers only generated routes is not seen.
 - **A mount that serves content is listed as an endpoint.** `app.use('/ftp', serveIndex(…))` is reported
   as `ANY /ftp`, with the guards registered before it. A static mount with no path prefix is not listed.
   An OpenAPI document that lists them narrows that, as far as the document is complete.
