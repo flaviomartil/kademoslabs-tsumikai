@@ -538,6 +538,19 @@ def test_go_chi_example_records_current_cross_file_extraction_limits():
                for r in observed.values())
 
 
+def test_laravel_example_records_current_extraction_limits():
+    # examples/laravel-api is served under /api and guards /exports/mine in the controller constructor.
+    # The file-local extractor applies neither: paths carry no /api prefix and that route shows no guard.
+    path = Path(__file__).parent.parent / "examples" / "laravel-api" / "routes" / "api.php"
+    observed = routes_of("routes/api.php", path.read_text())
+    assert set(observed) == {"GET /health", "GET /exports/public-summary", "GET /exports/mine",
+                             "GET /exports/{export}", "GET /admin/exports", "DELETE /admin/exports/{export}"}
+    assert not observed["GET /exports/mine"]["depends"]              # controller middleware is not seen
+    assert "auth" in observed["GET /exports/{export}"]["depends"]    # route-level middleware is
+    assert "auth" in observed["GET /admin/exports"]["depends"]       # and so is group middleware
+    assert "can" in observed["DELETE /admin/exports/{export}"]["depends"]
+
+
 def test_go_root_package_test_needs_explicit_junit_binding(tmp_path):
     root = tmp_path / "go-root-package"
     shutil.copytree(GO_ROOT, root)

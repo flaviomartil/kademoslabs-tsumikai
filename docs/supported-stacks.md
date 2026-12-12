@@ -104,6 +104,11 @@ framework; it does not close it.
   An OpenAPI document that lists them narrows that, as far as the document is complete.
   The [go-chi fixture](../examples/go-chi/README.md) records the expected and the extracted routes for a
   chi router split across files.
+- **Laravel's `/api` prefix is not applied.** Laravel serves `routes/api.php` under `/api`, but the routes
+  are extracted as written in the file, so `/api/exports/{export}` is `GET /exports/{export}` to tsumikai.
+  Write model routes and test bindings without the prefix. The
+  [laravel-api fixture](../examples/laravel-api/README.md) records this, along with what is and is not
+  seen of route, group and controller middleware.
 - **Python call following** resolves the repository's own functions by import. It does not follow method
   calls on objects.
 - **No data-flow graph.** tsumikai models routes, cloud resources, workflows and declared invariants. It
